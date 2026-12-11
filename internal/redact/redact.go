@@ -25,9 +25,9 @@ const Placeholder = "REDACTED"
 // by Placeholder while the parameter names are kept for diagnosis, and the
 // fragment is dropped. Scheme, host, port and path are kept.
 //
-// If raw cannot be parsed, a best-effort string with everything from the
-// first '?' or '#' and any userinfo removed is returned, so even malformed
-// input does not leak secrets.
+// If raw cannot be parsed or has no host, a best-effort string with
+// everything from the first '?' or '#' and anything up to the last '@'
+// removed is returned, so even malformed input does not leak secrets.
 //
 // Use URL for every log line and error message that contains a configured
 // URL; use Error for errors returned by an HTTP client.
@@ -38,9 +38,11 @@ const Placeholder = "REDACTED"
 //	// "https://example.com/feed?token=REDACTED&x=REDACTED"
 func URL(raw string) string {
 	u, err := url.Parse(raw)
-	if err != nil || u.Opaque != "" {
-		// Opaque URLs ("user:pass@host" parsed as scheme "user") are treated
-		// like unparsable ones, since their structure is unknown.
+	if err != nil || u.Opaque != "" || u.Host == "" {
+		// Opaque URLs ("user:pass@host" parsed as scheme "user") and URLs
+		// without host (where a path such as "//user:pw@x" could turn into
+		// userinfo when printed and parsed again) are treated like
+		// unparsable ones. Configured URLs always have a host.
 		return redactUnparsable(raw)
 	}
 	u.User = nil
@@ -75,16 +77,29 @@ func redactUnparsable(raw string) string {
 	if i := strings.IndexAny(raw, "?#"); i >= 0 {
 		raw = raw[:i]
 	}
-	if scheme, rest, ok := strings.Cut(raw, "://"); ok {
-		if at := strings.LastIndex(rest, "@"); at >= 0 {
-			rest = rest[at+1:]
-		}
-		return scheme + "://" + rest
+	prefix := ""
+	if i := strings.Index(raw, "://"); i > 0 && isScheme(raw[:i]) {
+		prefix, raw = raw[:i+3], raw[i+3:]
 	}
 	if at := strings.LastIndex(raw, "@"); at >= 0 {
 		raw = raw[at+1:]
 	}
-	return raw
+	return prefix + raw
+}
+
+// isScheme reports whether s is a URL scheme per RFC 3986: a letter
+// followed by letters, digits, '+', '-' or '.'.
+func isScheme(s string) bool {
+	for i, c := range s {
+		isLetter := (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z')
+		if i == 0 && !isLetter {
+			return false
+		}
+		if !isLetter && (c < '0' || c > '9') && c != '+' && c != '-' && c != '.' {
+			return false
+		}
+	}
+	return s != ""
 }
 
 // Error returns err with the URL of every *url.Error in its chain redacted
