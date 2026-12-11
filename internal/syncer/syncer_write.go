@@ -148,7 +148,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 			return result, idsErr
 		}
 		if tmpUID != uid || tmpGID != gid {
-			if chownErr := os.Chown(tmpPath, uid, gid); chownErr != nil {
+			if chownErr := chownFunc(tmpPath, uid, gid); chownErr != nil {
 				return result, chownErr
 			}
 		}
@@ -212,7 +212,7 @@ func (s *Syncer) ensureOutputDir(dir string) error {
 			return err
 		}
 		if chown {
-			if err := os.Chown(d, uid, gid); err != nil {
+			if err := chownFunc(d, uid, gid); err != nil {
 				return fmt.Errorf("set owner of created directory %s: %w", d, err)
 			}
 		}

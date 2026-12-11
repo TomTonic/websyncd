@@ -162,13 +162,15 @@ func TestLoadFromEnvErrors(t *testing.T) {
 }
 
 // TestLoadFromEnvSuccess covers valid environment configurations and ensures
-// values are parsed and returned correctly (poll interval, enable http3).
+// values are parsed and returned correctly (poll interval, enable http3,
+// webhook address and the container flag the image sets).
 func TestLoadFromEnvSuccess(t *testing.T) {
 	t.Setenv("RESOURCE_URL", "https://example.invalid/data")
 	t.Setenv("OUTPUT_PATH", "/tmp/data.txt")
 	t.Setenv("POLL_INTERVAL", "45m")
 	t.Setenv("ENABLE_HTTP3", "true")
 	t.Setenv("WEBHOOK_ADDR", "localhost:8080")
+	t.Setenv("WEBSYNCD_IN_CONTAINER", "1")
 	cfg, err := LoadFromEnv()
 	if err != nil {
 		t.Fatalf("LoadFromEnv() error = %v", err)
@@ -181,6 +183,9 @@ func TestLoadFromEnvSuccess(t *testing.T) {
 	}
 	if cfg.WebhookAddr != "localhost:8080" {
 		t.Fatalf("WebhookAddr = %q, want %q", cfg.WebhookAddr, "localhost:8080")
+	}
+	if !cfg.InContainer {
+		t.Fatalf("InContainer = false, want true for WEBSYNCD_IN_CONTAINER=1")
 	}
 }
 
