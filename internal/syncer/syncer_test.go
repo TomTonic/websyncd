@@ -11,6 +11,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 type stubDoer struct {
@@ -480,5 +481,39 @@ func TestSyncSkipsDownloadWhenServerVariesETagByEncoding(t *testing.T) {
 	}
 	if gets != 1 || report.DownloadPerformed || report.DownloadSkipReason != "HEAD returned 304 Not Modified" {
 		t.Fatalf("second sync: gets = %d, report = %+v; want a single GET and a HEAD 304", gets, report)
+	}
+}
+
+// TestSyncReportsTypedErrors verifies that a failed download tells the
+// caller why in a form it can act on: the HTTP status with the delay a
+// server asked for, or that the response exceeded the size limit.
+//
+// This test covers StatusError and TooLargeError of the syncer package.
+//
+// It syncs against a server answering 429 with Retry-After and one sending
+// a body over MAX_DOWNLOAD_BYTES, and checks the returned error types.
+func TestSyncReportsTypedErrors(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/busy" {
+			w.Header().Set("Retry-After", "45")
+			w.WriteHeader(http.StatusTooManyRequests)
+			return
+		}
+		_, _ = io.WriteString(w, strings.Repeat("x", 100))
+	}))
+	defer srv.Close()
+
+	s := &Syncer{Client: srv.Client(), Resource: srv.URL + "/busy?token=secret", OutputPath: filepath.Join(t.TempDir(), "a.txt")}
+	_, err := s.SyncWithReport(t.Context())
+	var se *StatusError
+	if !errors.As(err, &se) || se.StatusCode != 429 || se.RetryAfter != 45*time.Second || strings.Contains(se.Error(), "secret") {
+		t.Fatalf("error = %#v, want a redacted StatusError 429 with RetryAfter 45s", err)
+	}
+
+	s = &Syncer{Client: srv.Client(), Resource: srv.URL + "/big", OutputPath: filepath.Join(t.TempDir(), "b.txt"), MaxDownloadBytes: 10}
+	_, err = s.SyncWithReport(t.Context())
+	var tl *TooLargeError
+	if !errors.As(err, &tl) || tl.Limit != 10 || err.Error() != "response body exceeds maximum download size 10 B" {
+		t.Fatalf("error = %v, want TooLargeError with limit 10", err)
 	}
 }

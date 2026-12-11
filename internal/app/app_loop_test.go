@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/config"
+	"github.com/TomTonic/websyncd/internal/syncer"
 )
 
 // fakeTimers replaces real timers in a retryScheduler: it records requested
@@ -60,7 +61,7 @@ func TestRetrySchedulerBacksOffAndResets(t *testing.T) {
 			var ft fakeTimers
 			ft.install(r)
 			for range tc.want {
-				r.onFailure()
+				r.onFailure(0)
 			}
 			for i, d := range tc.want {
 				if ft.delays[i] != d {
@@ -72,7 +73,7 @@ func TestRetrySchedulerBacksOffAndResets(t *testing.T) {
 			if ft.stopped != stoppedBefore+1 {
 				t.Fatal("success did not cancel the pending retry")
 			}
-			r.onFailure()
+			r.onFailure(0)
 			if last := ft.delays[len(ft.delays)-1]; last != retryMinBackoff {
 				t.Fatalf("first delay after success = %s, want %s", last, retryMinBackoff)
 			}
@@ -182,5 +183,29 @@ func TestRunRetriesFailedStartupSync(t *testing.T) {
 	}
 	if gets.Load() != 3 {
 		t.Fatalf("GET requests = %d, want 3", gets.Load())
+	}
+}
+
+// TestRetrySchedulerHonorsRetryAfter verifies that websyncd does not retry
+// sooner than a rate-limiting or busy server asked, but also never waits
+// longer than until the next scheduled check.
+//
+// This test covers retryAfter and onFailure of the retry scheduler.
+//
+// It schedules retries with and without a server-requested delay and
+// checks the resulting delays, including the cap at the poll interval.
+func TestRetrySchedulerHonorsRetryAfter(t *testing.T) {
+	r := newRetryScheduler(time.Hour, func(string) {})
+	var ft fakeTimers
+	ft.install(r)
+	busy := &syncer.StatusError{StatusCode: 429, Status: "429 Too Many Requests", RetryAfter: 30 * time.Second}
+	if got := r.onFailure(retryAfter(busy)); got != 30*time.Second {
+		t.Fatalf("delay with Retry-After 30s = %s, want 30s", got)
+	}
+	if got := r.onFailure(retryAfter(errors.New("plain"))); got != 10*time.Second {
+		t.Fatalf("delay without Retry-After = %s, want the backoff 10s", got)
+	}
+	if got := r.onFailure(3 * time.Hour); got != time.Hour {
+		t.Fatalf("delay with Retry-After 3h = %s, want the poll interval 1h", got)
 	}
 }

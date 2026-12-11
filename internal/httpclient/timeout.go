@@ -74,7 +74,7 @@ func (t *timeoutTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 		wd.stop()
 		cancel()
 		if wd.expired() || isNetTimeout(err) {
-			return nil, fmt.Errorf("%w: no response headers within %s: %w", ErrTimeout, t.timeout, stripCancel(err))
+			return nil, timeoutError("no response headers within", t.timeout, err)
 		}
 		return nil, err
 	}
@@ -96,13 +96,16 @@ func isNetTimeout(err error) bool {
 	return errors.As(err, &ne) && ne.Timeout()
 }
 
-// stripCancel hides context.Canceled in errors caused by our own watchdog so
-// that callers do not interpret a timeout as a shutdown.
-func stripCancel(err error) error {
-	if errors.Is(err, context.Canceled) {
-		return errors.New(err.Error())
+// timeoutError builds the ErrTimeout error for a phase such as "no response
+// headers within". When our own watchdog aborted the request, the cause is
+// just "context canceled", which says nothing to a reader and is left out;
+// a timeout of the transport itself (for example "dial tcp ...: i/o
+// timeout") is kept as the cause.
+func timeoutError(phase string, timeout time.Duration, cause error) error {
+	if errors.Is(cause, context.Canceled) {
+		return fmt.Errorf("%w: %s %s", ErrTimeout, phase, timeout)
 	}
-	return err
+	return fmt.Errorf("%w: %s %s: %w", ErrTimeout, phase, timeout, cause)
 }
 
 // guardedBody restarts the watchdog on every successful read and translates
@@ -122,7 +125,7 @@ func (b *guardedBody) Read(p []byte) (int, error) {
 		b.wd.reset()
 	}
 	if err != nil && !errors.Is(err, io.EOF) && b.wd.expired() {
-		return n, fmt.Errorf("%w: response body stalled for %s: %w", ErrTimeout, b.timeout, stripCancel(err))
+		return n, timeoutError("response body stalled for", b.timeout, err)
 	}
 	return n, err
 }

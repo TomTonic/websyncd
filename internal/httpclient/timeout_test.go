@@ -277,3 +277,23 @@ func TestTimeoutDisabledPassesThrough(t *testing.T) {
 		t.Fatalf("RoundTrip = %v, %v; want original response", got, err)
 	}
 }
+
+// TestTimeoutErrorWording verifies that a timeout message tells the reader
+// which wait ran out, without the meaningless "context canceled" that the
+// internal abort produces, while a transport's own timeout cause is kept.
+//
+// This test covers timeoutError in the httpclient package.
+//
+// It builds the error for a watchdog abort and for a dial timeout and
+// checks message, ErrTimeout wrapping and the absence of context.Canceled.
+func TestTimeoutErrorWording(t *testing.T) {
+	err := timeoutError("no response headers within", 2*time.Second, context.Canceled)
+	if err.Error() != "http timeout: no response headers within 2s" || !errors.Is(err, ErrTimeout) || errors.Is(err, context.Canceled) {
+		t.Fatalf("watchdog abort: %v", err)
+	}
+	dial := errors.New("dial tcp 10.0.0.1:443: i/o timeout")
+	err = timeoutError("no response headers within", 2*time.Second, dial)
+	if err.Error() != "http timeout: no response headers within 2s: dial tcp 10.0.0.1:443: i/o timeout" || !errors.Is(err, dial) {
+		t.Fatalf("transport timeout: %v", err)
+	}
+}

@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/format"
+	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/redact"
 )
 
@@ -205,7 +206,13 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 		return report, nil
 	}
 	if getResp.StatusCode < 200 || getResp.StatusCode >= 300 {
-		err = fmt.Errorf("GET %s failed: %s", redact.URL(s.Resource), getResp.Status)
+		err = &StatusError{
+			Method:     http.MethodGet,
+			URL:        redact.URL(s.Resource),
+			StatusCode: getResp.StatusCode,
+			Status:     getResp.Status,
+			RetryAfter: httpclient.RetryAfter(getResp.Header.Get("Retry-After"), time.Now()),
+		}
 		s.logf("sync GET failed before body transfer: protocol=%s error=%v", report.Protocol, err)
 		return report, err
 	}

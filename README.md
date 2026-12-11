@@ -260,7 +260,7 @@ Missing parent directories of `OUTPUT_PATH` are created one by one. Their permis
 All sync sources (poll timer, webhook, SSE) feed into a single buffered channel of capacity 1. If multiple triggers arrive while a sync is already in progress, they collapse into a single pending re-check, preventing redundant back-to-back fetches.
 
 ### Retries after failed syncs
-A failed sync (network or DNS not ready, upstream error, timeout) is retried automatically instead of waiting for the next `POLL_INTERVAL`: after about 5s, 10s, 20s, … (randomized by up to −50 %), capped at 5 minutes and at `POLL_INTERVAL`. Each scheduled retry is logged with its attempt number and time. A successful sync, whatever triggered it, cancels the pending retry and resets the sequence. Retries use the same coalescing trigger channel as polls, webhooks and events, so they never run in parallel with another sync.
+A failed sync (network or DNS not ready, upstream error, timeout) is retried automatically instead of waiting for the next `POLL_INTERVAL`: after about 5s, 10s, 20s, … (randomized by up to −50 %), capped at 5 minutes and at `POLL_INTERVAL`. If the server answered with a `Retry-After` header (typically with `429 Too Many Requests` or `503 Service Unavailable`), the retry waits at least that long, but not longer than `POLL_INTERVAL`. Each failure is logged with the time of the next attempt. A successful sync, whatever triggered it, cancels the pending retry and resets the sequence. Retries use the same coalescing trigger channel as polls, webhooks and events, so they never run in parallel with another sync.
 
 ### Event stream (SSE)
 websyncd subscribes to `RESOURCE_EVENT_URL` with `Accept: text/event-stream`:
@@ -288,6 +288,15 @@ Startup check failed: cannot create files in /data: permission denied. Next atte
   ...
 Retry 1 failed again with the same error. Next attempt in 9.6s.
 Retry 2: downloaded 2.5 MiB from raw.githubusercontent.com in 92ms (HTTP/2) and created /data/hosts.txt. Recovered after 2 failed attempts over 16s. Next scheduled check in 3h (at 17:54:16).
+```
+
+Failures are explained in plain words, followed by the technical detail and what to check. This covers unknown host names and unreachable DNS servers, refused, unreachable and timed-out connections, untrusted, expired and mismatched TLS certificates (including the local time, in case the clock is wrong), servers that do not speak TLS on the port, HTTP/3 problems, timeouts, refused https-to-http redirects, error statuses such as 401, 403, 404, 429 and 5xx, downloads over `MAX_DOWNLOAD_BYTES`, and file permission problems (see [File permissions](#file-permissions)):
+
+```text
+Startup check failed: the TLS certificate of files.example.com is not trusted: it is signed by an unknown authority. Next attempt in 4.4s.
+  technical detail: Get "https://files.example.com/list.txt": tls: failed to verify certificate: x509: certificate signed by unknown authority
+  if the server uses a private or self-signed certificate authority, make its certificate available and set SSL_CERT_FILE (or SSL_CERT_DIR) to it (mount the file into the container)
+  a proxy or firewall that intercepts TLS causes the same error
 ```
 
 Startup lines name the version, what is synced to where, and the enabled options; endpoints and the event stream log when they listen, connect, or lose their connection.

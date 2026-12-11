@@ -110,7 +110,7 @@ func (c *sseClient) connect(ctx context.Context) sseResult {
 
 	if err = checkSSEResponse(resp); err != nil {
 		c.logger.Printf("Event stream: %s refused the subscription: %v.", redact.URL(c.url), err)
-		return sseResult{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), c.now())}
+		return sseResult{retryAfter: httpclient.RetryAfter(resp.Header.Get("Retry-After"), c.now())}
 	}
 	c.logger.Printf("Event stream: connected to %s; every event requests a check.", redact.URL(c.url))
 	started := c.now()
@@ -175,18 +175,4 @@ func readSSE(r io.Reader, onEvent func()) (time.Duration, error) {
 		err = fmt.Errorf("line longer than %d bytes", sseMaxLineBytes)
 	}
 	return retry, err
-}
-
-// parseRetryAfter reads a Retry-After header (seconds or HTTP date).
-func parseRetryAfter(v string, now time.Time) time.Duration {
-	if v == "" {
-		return 0
-	}
-	if secs, err := strconv.ParseInt(v, 10, 64); err == nil && secs > 0 {
-		return time.Duration(min(secs, int64(sseMaxBackoff/time.Second))) * time.Second
-	}
-	if t, err := http.ParseTime(v); err == nil && t.After(now) {
-		return t.Sub(now)
-	}
-	return 0
 }
