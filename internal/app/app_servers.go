@@ -1,9 +1,7 @@
 package app
 
 import (
-	"bufio"
 	"context"
-	"errors"
 	"io"
 	"log"
 	"net/http"
@@ -11,56 +9,8 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/format"
-	"github.com/TomTonic/websyncd/internal/httpclient"
-	"github.com/TomTonic/websyncd/internal/redact"
 	"github.com/TomTonic/websyncd/internal/syncer"
 )
-
-func startSSE(ctx context.Context, doer httpclient.Doer, url string, trigger func(string), logger *log.Logger) {
-	for {
-		if ctx.Err() != nil {
-			return
-		}
-		logger.Printf("sse connecting to %s", redact.URL(url))
-		req, err := http.NewRequestWithContext(httpclient.WithStreaming(ctx), http.MethodGet, url, nil)
-		if err != nil {
-			logger.Printf("sse request build failed: %v", err)
-			return
-		}
-		req.Header.Set("Accept", "text/event-stream")
-		resp, err := doer.Do(req)
-		if err != nil {
-			logger.Printf("sse connection failed: %v", err)
-			if !sleepOrDone(ctx, 3*time.Second) {
-				return
-			}
-			continue
-		}
-		logger.Printf("sse connected")
-
-		scanner := bufio.NewScanner(resp.Body)
-		for scanner.Scan() {
-			line := scanner.Text()
-			if line == "" {
-				trigger("sse")
-			}
-			if ctx.Err() != nil {
-				break
-			}
-		}
-		if err := scanner.Err(); err != nil && !errors.Is(err, io.EOF) && ctx.Err() == nil {
-			logger.Printf("sse read error: %v", err)
-		}
-		_ = resp.Body.Close()
-		if ctx.Err() == nil {
-			logger.Printf("sse disconnected, retrying")
-		}
-
-		if !sleepOrDone(ctx, 2*time.Second) {
-			return
-		}
-	}
-}
 
 func heartbeatHandler(state *healthState) http.Handler {
 	mux := http.NewServeMux()
