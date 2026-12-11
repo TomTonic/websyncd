@@ -52,7 +52,9 @@ func LoadConfigFromEnv() (config.Config, error) {
 // additional sync triggers via an HTTP webhook or Server-Sent Events stream.
 //
 // Returns nil on clean shutdown. Returns an error if the lock cannot be
-// acquired or if a fatal initialisation step fails.
+// acquired or if a fatal initialisation step fails, in particular if
+// WEBHOOK_ADDR or HEARTBEAT_ADDR is set and cannot be bound (for example
+// because the port is in use).
 func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	if logger == nil {
 		logger = log.Default()
@@ -98,22 +100,24 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 
 	triggers := make(chan string, 1)
 	trigger := makeTriggerSender(triggers, logger)
+
+	// Bind the optional HTTP endpoints before anything else runs, so a busy
+	// port is a startup error instead of a silently missing endpoint.
+	endpoints, err := bindEndpoints(cfg, trigger, health, logger)
+	if err != nil {
+		return err
+	}
+	for _, ep := range endpoints {
+		go ep.serve(signalCtx, logger)
+	}
 	trigger("startup")
 
 	heartbeatTicker := time.NewTicker(daemonHeartbeatInterval)
 	defer heartbeatTicker.Stop()
 	go startHeartbeatAndPollTrigger(signalCtx, heartbeatTicker.C, health, cfg.PollInterval, trigger, logger)
 
-	// Start webhook server only when WEBHOOK_ADDR is explicitly set.
-	if cfg.WebhookAddr != "" {
-		go startWebhook(signalCtx, cfg.WebhookAddr, trigger, logger)
-	}
 	if cfg.ResourceEventURL != "" {
 		go startSSE(signalCtx, doer, cfg.ResourceEventURL, trigger, logger)
-	}
-	// Start heartbeat endpoint only when HEARTBEAT_ADDR is explicitly set.
-	if cfg.HeartbeatAddr != "" {
-		go startHeartbeat(signalCtx, cfg.HeartbeatAddr, health, logger)
 	}
 
 	runSyncLoop(signalCtx, triggers, s, health, logger)

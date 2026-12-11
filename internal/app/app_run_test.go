@@ -163,36 +163,6 @@ func TestStartSSETriggersOnEventBoundary(t *testing.T) {
 	}
 }
 
-// TestStartWebhookInvalidAddr verifies webhook server startup reports and exits
-// cleanly when configured with an invalid listen address.
-//
-// This test covers the lifecycle plumbing in startWebhook.
-//
-// It passes an invalid address and asserts the function returns.
-func TestStartWebhookInvalidAddr(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var lines []string
-	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	startWebhook(ctx, "invalid-addr", func(string) {}, logger)
-}
-
-// TestStartHeartbeatInvalidAddr verifies heartbeat server startup reports and
-// exits cleanly when configured with an invalid listen address.
-//
-// This test covers the lifecycle plumbing in startHeartbeat.
-//
-// It passes an invalid address and asserts the function returns.
-func TestStartHeartbeatInvalidAddr(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var lines []string
-	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	startHeartbeat(ctx, "invalid-addr", newHealthState(time.Now()), logger)
-}
-
 // TestRunStartupSyncAndShutdown verifies the daemon performs an initial startup
 // sync and exits cleanly when its parent context is cancelled.
 //

@@ -16,39 +16,6 @@ import (
 	"github.com/TomTonic/websyncd/internal/syncer"
 )
 
-func startWebhook(ctx context.Context, addr string, trigger func(string), logger *log.Logger) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		logger.Printf("webhook trigger received from %s", r.RemoteAddr)
-		trigger("webhook")
-		w.WriteHeader(http.StatusAccepted)
-	})
-
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           mux,
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      5 * time.Second,
-	}
-	go func() { //nolint:gosec // G118: shutdown timeout must be independent of the cancelled parent context
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-	logger.Printf("webhook server listening on %s", addr)
-
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Printf("webhook server error: %v", err)
-	}
-}
-
 func startSSE(ctx context.Context, doer httpclient.Doer, url string, trigger func(string), logger *log.Logger) {
 	for {
 		if ctx.Err() != nil {
@@ -92,26 +59,6 @@ func startSSE(ctx context.Context, doer httpclient.Doer, url string, trigger fun
 		if !sleepOrDone(ctx, 2*time.Second) {
 			return
 		}
-	}
-}
-
-func startHeartbeat(ctx context.Context, addr string, state *healthState, logger *log.Logger) {
-	srv := &http.Server{
-		Addr:              addr,
-		Handler:           heartbeatHandler(state),
-		ReadHeaderTimeout: 5 * time.Second,
-		ReadTimeout:       10 * time.Second,
-		WriteTimeout:      5 * time.Second,
-	}
-	go func() { //nolint:gosec // G118: shutdown timeout must be independent of the cancelled parent context
-		<-ctx.Done()
-		shutdownCtx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = srv.Shutdown(shutdownCtx)
-	}()
-	logger.Printf("heartbeat endpoint listening on %s", addr)
-	if err := srv.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Printf("heartbeat server error: %v", err)
 	}
 }
 

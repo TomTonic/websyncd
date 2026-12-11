@@ -2,81 +2,56 @@ package app
 
 import (
 	"context"
+	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"testing"
 	"time"
 )
 
-// TestWebhookTriggerQueuesSync verifies that POST requests to the webhook
-// endpoint trigger a sync by queuing the trigger.
+// TestWebhookTriggerQueuesSync verifies that an external system can request
+// an immediate sync by POSTing to the webhook endpoint.
 //
-// This test covers the startWebhook function's POST handler.
+// This test covers the real webhook handler of the app package.
 //
-// It sends a POST request and verifies that a trigger was queued via the
-// trigger callback function.
+// It sends POST / and asserts 202 Accepted and a "webhook" trigger.
 func TestWebhookTriggerQueuesSync(t *testing.T) {
-	triggered := make(chan string, 1)
-	trigger := func(source string) {
-		triggered <- source
-	}
+	var got []string
+	h := webhookHandler(func(source string) { got = append(got, source) }, log.New(io.Discard, "", 0))
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodPost, "/", nil)
-
-	// Create a simple mux matching the webhook handler structure
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		trigger("webhook")
-		w.WriteHeader(http.StatusAccepted)
-	})
-
-	mux.ServeHTTP(rr, req)
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodPost, "/", nil))
 
 	if rr.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want %d", rr.Code, http.StatusAccepted)
 	}
-	select {
-	case source := <-triggered:
-		if source != "webhook" {
-			t.Fatalf("trigger source = %q, want webhook", source)
-		}
-	case <-time.After(100 * time.Millisecond):
-		t.Fatalf("trigger was not called")
+	if len(got) != 1 || got[0] != "webhook" {
+		t.Fatalf("triggers = %v, want [webhook]", got)
 	}
 }
 
-// TestWebhookRejectsNonPost verifies that non-POST requests to the webhook
-// endpoint are rejected with a 405 Method Not Allowed response.
+// TestWebhookRejectsNonPost verifies that accidental GET requests (for
+// example from a browser or a misconfigured probe) do not trigger syncs.
 //
-// This test covers the startWebhook function's method validation.
+// This test covers method validation of the real webhook handler.
 //
-// It sends a GET request and asserts the status code and Allow header.
+// It sends GET / and asserts 405 with an Allow: POST header and no trigger.
 func TestWebhookRejectsNonPost(t *testing.T) {
-	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method != http.MethodPost {
-			w.Header().Set("Allow", http.MethodPost)
-			w.WriteHeader(http.StatusMethodNotAllowed)
-			return
-		}
-		w.WriteHeader(http.StatusAccepted)
-	})
+	triggered := false
+	h := webhookHandler(func(string) { triggered = true }, log.New(io.Discard, "", 0))
 
 	rr := httptest.NewRecorder()
-	req := httptest.NewRequest(http.MethodGet, "/", nil)
-	mux.ServeHTTP(rr, req)
+	h.ServeHTTP(rr, httptest.NewRequest(http.MethodGet, "/", nil))
 
 	if rr.Code != http.StatusMethodNotAllowed {
 		t.Fatalf("status = %d, want %d", rr.Code, http.StatusMethodNotAllowed)
 	}
 	if got := rr.Header().Get("Allow"); got != http.MethodPost {
 		t.Fatalf("Allow = %q, want %q", got, http.MethodPost)
+	}
+	if triggered {
+		t.Fatal("GET must not trigger a sync")
 	}
 }
 
