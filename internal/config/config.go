@@ -15,6 +15,10 @@ import (
 	"github.com/TomTonic/websyncd/internal/redact"
 )
 
+// minPollInterval is the smallest accepted POLL_INTERVAL; polling is driven
+// by the daemon's 5s heartbeat tick.
+const minPollInterval = 5 * time.Second
+
 // Config holds the runtime configuration for websyncd, populated from environment
 // variables via LoadFromEnv. All fields are read-only after construction; do not
 // mutate a Config that has been passed to app.Run.
@@ -38,124 +42,102 @@ type Config struct {
 
 // LoadFromEnv constructs a Config by reading well-known environment variables.
 //
-// Required variables: RESOURCE_URL and OUTPUT_PATH. Optional variables and their
-// defaults are documented in the project README. If `RESOURCE_EVENT_URL` is set
-// the daemon will consume the stream for push-driven updates.
+// Required variables: RESOURCE_URL and OUTPUT_PATH. Optional variables and
+// their defaults are documented in the project README. An optional variable
+// that is unset or empty uses its default; a variable that is set to a value
+// that does not parse (for example POLL_INTERVAL=30 without unit,
+// MAX_DOWNLOAD_BYTES=10XB or ENABLE_HTTP3=flase) is an error, so a typo can
+// never silently change behavior or disable a safety limit.
 //
 // HTTP/3 Auto-Upgrade is enabled by default; set ENABLE_HTTP3=false to opt out
 // (useful if QUIC is blocked on the network or causes compatibility issues).
 //
-// Returns a fully populated Config on success, or an error describing the first
-// missing or invalid required variable.
+// Returns a fully populated Config on success. On failure it returns an
+// error that lists every missing or invalid variable, one per line, each
+// message starting with the variable name.
 //
 // Typical call site is app.LoadConfigFromEnv, which delegates here and is the
 // recommended entry point from main.
 func LoadFromEnv() (Config, error) {
 	cfg := Config{
-		ResourceURL:              os.Getenv("RESOURCE_URL"),
-		OutputPath:               os.Getenv("OUTPUT_PATH"),
-		PollInterval:             envDuration("POLL_INTERVAL", 1*time.Hour),
-		HTTPTimeout:              envDuration("HTTP_TIMEOUT", 30*time.Second),
-		LockTTL:                  envDuration("LOCK_TTL", 5*time.Minute),
-		WebhookAddr:              envString("WEBHOOK_ADDR", ""),
-		ResourceEventURL:         envString("RESOURCE_EVENT_URL", ""),
-		EnableHTTP3:              envEnableHTTP3(),
-		HeartbeatAddr:            envString("HEARTBEAT_ADDR", ""),
-		DownloadProgressInterval: envDuration("DOWNLOAD_PROGRESS_INTERVAL", 5*time.Second),
-		MaxDownloadBytes:         envInt64("MAX_DOWNLOAD_BYTES", 0),
-		OutputFileMode:           0o644,
+		ResourceURL:      os.Getenv("RESOURCE_URL"),
+		OutputPath:       os.Getenv("OUTPUT_PATH"),
+		WebhookAddr:      envString("WEBHOOK_ADDR", ""),
+		ResourceEventURL: envString("RESOURCE_EVENT_URL", ""),
+		HeartbeatAddr:    envString("HEARTBEAT_ADDR", ""),
+		OutputFileMode:   0o644,
 	}
-
-	minPoll := 5 * time.Second
-	if cfg.PollInterval < minPoll {
-		return Config{}, fmt.Errorf("POLL_INTERVAL: value %s is too small; minimum is %s", cfg.PollInterval, minPoll)
+	errs := loadRequired(&cfg)
+	errs = append(errs, loadOptional(&cfg)...)
+	if len(errs) > 0 {
+		return Config{}, errors.Join(errs...)
 	}
-
-	if attrsRaw := strings.TrimSpace(os.Getenv("OUTPUT_FILE_ATTRIBUTES")); attrsRaw != "" {
-		uid, gid, mode, parseErr := parseOutputFileAttributes(attrsRaw)
-		if parseErr != nil {
-			return Config{}, parseErr
-		}
-		cfg.OutputFileAttributesSet = true
-		cfg.OutputFileUID = uid
-		cfg.OutputFileGID = gid
-		cfg.OutputFileMode = mode
-	}
-
-	if cfg.ResourceURL == "" {
-		return Config{}, fmt.Errorf("RESOURCE_URL is required")
-	}
-	if cfg.OutputPath == "" {
-		return Config{}, fmt.Errorf("OUTPUT_PATH is required")
-	}
-	// Validate URLs and addresses.
-	if err := validateURL(cfg.ResourceURL, "RESOURCE_URL"); err != nil {
-		return Config{}, err
-	}
-	if cfg.ResourceEventURL != "" {
-		if err := validateURL(cfg.ResourceEventURL, "RESOURCE_EVENT_URL"); err != nil {
-			return Config{}, err
-		}
-	}
-	if err := validateAddr(cfg.WebhookAddr, "WEBHOOK_ADDR"); err != nil {
-		return Config{}, err
-	}
-	if err := validateAddr(cfg.HeartbeatAddr, "HEARTBEAT_ADDR"); err != nil {
-		return Config{}, err
-	}
-
 	return cfg, nil
 }
 
-func envString(name, fallback string) string {
-	v := os.Getenv(name)
-	if v == "" {
-		return fallback
+// loadRequired validates the required variables and the optional URLs and
+// listen addresses that were already read as strings.
+func loadRequired(cfg *Config) []error {
+	var errs []error
+	if cfg.ResourceURL == "" {
+		errs = append(errs, fmt.Errorf("RESOURCE_URL is required"))
+	} else if err := validateURL(cfg.ResourceURL, "RESOURCE_URL"); err != nil {
+		errs = append(errs, err)
 	}
-	return v
+	if cfg.OutputPath == "" {
+		errs = append(errs, fmt.Errorf("OUTPUT_PATH is required"))
+	}
+	if cfg.ResourceEventURL != "" {
+		if err := validateURL(cfg.ResourceEventURL, "RESOURCE_EVENT_URL"); err != nil {
+			errs = append(errs, err)
+		}
+	}
+	if err := validateAddr(cfg.WebhookAddr, "WEBHOOK_ADDR"); err != nil {
+		errs = append(errs, err)
+	}
+	if err := validateAddr(cfg.HeartbeatAddr, "HEARTBEAT_ADDR"); err != nil {
+		errs = append(errs, err)
+	}
+	return errs
 }
 
-func envDuration(name string, fallback time.Duration) time.Duration {
-	v := os.Getenv(name)
-	if v == "" {
-		return fallback
+// loadOptional parses the typed optional variables; each invalid value adds
+// one error.
+func loadOptional(cfg *Config) []error {
+	var errs []error
+	add := func(err error) {
+		if err != nil {
+			errs = append(errs, err)
+		}
 	}
-	d, err := time.ParseDuration(v)
-	if err != nil {
-		return fallback
+	var err error
+	cfg.PollInterval, err = envDuration("POLL_INTERVAL", time.Hour)
+	add(err)
+	if err == nil && cfg.PollInterval < minPollInterval {
+		add(fmt.Errorf("POLL_INTERVAL: value %s is too small; minimum is %s", cfg.PollInterval, minPollInterval))
 	}
-	if d <= 0 {
-		return fallback
-	}
-	return d
-}
+	cfg.HTTPTimeout, err = envDuration("HTTP_TIMEOUT", 30*time.Second)
+	add(err)
+	cfg.LockTTL, err = envDuration("LOCK_TTL", 5*time.Minute)
+	add(err)
+	cfg.DownloadProgressInterval, err = envDuration("DOWNLOAD_PROGRESS_INTERVAL", 5*time.Second)
+	add(err)
+	cfg.EnableHTTP3, err = envBool("ENABLE_HTTP3", true)
+	add(err)
+	cfg.MaxDownloadBytes, err = envSize("MAX_DOWNLOAD_BYTES", 0)
+	add(err)
 
-// envInt64 parses name as a non-negative integer. Returns fallback when the
-// variable is absent, non-numeric, or negative.
-func envInt64(name string, fallback int64) int64 { //nolint:unparam // name is a generic parameter; additional callers may be added later
-	v := os.Getenv(name)
-	if v == "" {
-		return fallback
+	if attrsRaw := strings.TrimSpace(os.Getenv("OUTPUT_FILE_ATTRIBUTES")); attrsRaw != "" {
+		uid, gid, mode, parseErr := parseOutputFileAttributes(attrsRaw)
+		add(parseErr)
+		if parseErr == nil {
+			cfg.OutputFileAttributesSet = true
+			cfg.OutputFileUID = uid
+			cfg.OutputFileGID = gid
+			cfg.OutputFileMode = mode
+		}
 	}
-	n, err := strconv.ParseInt(v, 10, 64)
-	if err != nil || n < 0 {
-		return fallback
-	}
-	return n
-}
-
-// envEnableHTTP3 returns true by default (HTTP/3 Auto-Upgrade is enabled unless
-// the caller explicitly opts out by setting ENABLE_HTTP3=false).
-func envEnableHTTP3() bool {
-	v := os.Getenv("ENABLE_HTTP3")
-	if v == "" {
-		return true
-	}
-	b, err := strconv.ParseBool(v)
-	if err != nil {
-		return true
-	}
-	return b
+	return errs
 }
 
 // parseOutputFileAttributes parses OUTPUT_FILE_ATTRIBUTES in the format
