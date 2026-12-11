@@ -23,6 +23,14 @@ websyncd is a small Go daemon that keeps a local file in sync with a remote HTTP
 go build -o websyncd ./cmd/websyncd
 ```
 
+### Version
+
+```sh
+./websyncd --version
+```
+
+prints the version, commit and build date. The same information is logged at startup, and every HTTP request carries the header `User-Agent: websyncd/<version> (+https://github.com/TomTonic/websyncd)`.
+
 ### Run
 
 ```sh

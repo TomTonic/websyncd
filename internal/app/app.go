@@ -16,6 +16,7 @@ import (
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/lock"
 	"github.com/TomTonic/websyncd/internal/syncer"
+	"github.com/TomTonic/websyncd/internal/version"
 )
 
 const (
@@ -55,6 +56,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	if logger == nil {
 		logger = log.Default()
 	}
+	logger.Printf("%s", version.Get())
 	logger.Printf(
 		"starting websyncd: resource=%s output=%s poll_interval=%s webhook_addr=%q resource_event_url=%q heartbeat_addr=%q http3=%t",
 		cfg.ResourceURL, cfg.OutputPath, cfg.PollInterval, cfg.WebhookAddr, cfg.ResourceEventURL, cfg.HeartbeatAddr, cfg.EnableHTTP3,
