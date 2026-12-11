@@ -102,9 +102,28 @@ Mount the same volume into the containers that consume the files.
 - **CI** (`.github/workflows/ci.yaml`) checks that `go.mod`/`go.sum` are tidy, runs `go test ./... -race` with a coverage gate (every package must reach 80 % statement coverage), runs each fuzz test for 10s, runs a pinned `golangci-lint`, and builds Linux binaries for amd64, arm64, armv7 and armv6 (uploaded as artifacts).
 - **govulncheck** (`.github/workflows/govulncheck.yaml`) fails on known vulnerabilities reachable from websyncd's code; it runs on every push and pull request and weekly, because advisories appear without code changes.
 - All third-party actions are pinned by commit SHA; Renovate updates them and the pinned tool versions (`GOLANGCI_LINT_VERSION`, `GOVULNCHECK_VERSION`).
-- **Release** (`.github/workflows/release.yaml`) runs on `v*` tag pushes, waits for successful CI completion for the same commit, then packages those CI artifacts into a multi-arch Docker image and pushes it to GHCR.
+- **Release** (`.github/workflows/release.yaml`) runs on `v*` tag pushes, waits for successful CI completion for the same commit, and then
+  - pushes a multi-arch image (linux/amd64, linux/arm64, linux/arm/v7, linux/arm/v6) with SBOM and build provenance to GHCR,
+  - attests the build provenance of the binaries and the image,
+  - creates a **draft** GitHub Release with the Linux binaries and a `SHA256SUMS` file. The maintainer replaces the generated placeholder notes and publishes the release.
 
-The published `ghcr.io/tomtonic/websyncd:latest` image is multi-arch (linux/amd64, linux/arm64, linux/arm/v7, linux/arm/v6).
+### Versions and tags
+
+Releases are tagged `vMAJOR.MINOR.PATCH` following [Semantic Versioning](https://semver.org); pre-releases use a suffix such as `v1.0.0-rc.1`. Any other `v*` tag makes the release workflow fail.
+
+| Git tag        | Image tags pushed to `ghcr.io/tomtonic/websyncd`          | GitHub Release |
+|----------------|-----------------------------------------------------------|----------------|
+| `v1.2.3`       | `1.2.3`, `v1.2.3`, `1.2`, `1`, `latest`                   | draft          |
+| `v1.2.3-rc.1`  | `1.2.3-rc.1`, `v1.2.3-rc.1` (no `latest`, `1.2` or `1`)   | draft, marked as pre-release |
+
+Pin `1` or `1.2` to follow a major or minor line, a full version for reproducible deployments. Pre-releases never move `latest` or the major/minor tags.
+
+To verify a downloaded binary:
+
+```sh
+sha256sum -c SHA256SUMS --ignore-missing
+gh attestation verify websyncd-linux-amd64 --repo TomTonic/websyncd
+```
 
 ### Environment Variables
 
