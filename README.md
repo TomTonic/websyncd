@@ -6,7 +6,7 @@ websyncd is a small Go daemon that keeps a local file in sync with a remote HTTP
 
 - **Bandwidth-efficient polling** — issues a `HEAD` request first; only fetches the full body with `GET` when the resource has actually changed (using `ETag` / `Last-Modified` conditional headers).
 - **Webhook trigger** — listens for `POST /` on a configurable address so external systems can push an immediate sync without waiting for the next poll tick.
-- **Resource event stream (SSE) trigger** — connects to a Server-Sent Events endpoint and triggers a sync on every event, with automatic reconnection on failure.
+- **Resource event stream (SSE) trigger** — connects to a Server-Sent Events endpoint and triggers a sync on every event, with automatic reconnection on failure (exponential backoff with jitter).
 - **HTTP/3 Auto-Upgrade** — enabled by default; the first request to an origin uses TCP and the `Alt-Svc` response header is parsed. If the server advertises `h3`, subsequent requests automatically use HTTP/3 (QUIC). A per-origin cooldown prevents repeated QUIC attempts when UDP is blocked. Set `ENABLE_HTTP3=false` to opt out entirely.
 - **Atomic file writes** — writes to a temporary file in the same directory, then renames it into place, so readers never see a partial file.
 - **Instance locking** — holds an exclusive `flock` on a lock file in `$TMPDIR` (keyed by a SHA-256 of the resource URL + output path) to prevent two daemons from racing over the same file. The operating system releases the lock when the process exits, even after `SIGKILL` or an OOM kill, so a restarted instance can start immediately.
@@ -90,7 +90,7 @@ The published `ghcr.io/tomtonic/websyncd:latest` image is multi-arch (linux/amd6
 | Variable             | Required | Default  | Description |
 |----------------------|----------|----------|-------------|
 | `RESOURCE_URL`       | yes      | —        | URL of the remote resource to sync. Must be a valid `http://` or `https://` URL.     |
-| `RESOURCE_EVENT_URL` | no       | `—`      | If set, connect to this Server-Sent Events (SSE) stream and trigger a sync attempt on each event. Must be a valid `http://` or `https://` URL. |
+| `RESOURCE_EVENT_URL` | no       | `—`      | If set, connect to this Server-Sent Events (SSE) stream and trigger a sync attempt on each event. Must be a valid `http://` or `https://` URL. See "Event stream" below for details. |
 | `OUTPUT_PATH`        | yes      | —        | Local file path to write the resource to. Parent directories are created automatically. |
 | `OUTPUT_FILE_ATTRIBUTES` | no   | `—`      | Optional output file attributes in format `uid:gid:mode` (for example `1000:1000:0644`). When set, replacements are written with exactly these owner/group/permissions. When unset and target exists, owner/group/permissions are inherited from the existing file. When unset and target does not exist, owner/group follow process defaults and permissions default to `ugo+r` (`0644`). |
 | `POLL_INTERVAL`      | no       | `1h`    | How often to poll the remote resource (Go duration string, e.g. `30s`, `5m`). The minimum value is 5 seconds. |
@@ -167,6 +167,15 @@ When `OUTPUT_FILE_ATTRIBUTES` is not configured, replacement files inherit owner
 
 ### Trigger coalescing
 All sync sources (poll timer, webhook, SSE) feed into a single buffered channel of capacity 1. If multiple triggers arrive while a sync is already in progress, they collapse into a single pending re-check, preventing redundant back-to-back fetches.
+
+### Event stream (SSE)
+websyncd subscribes to `RESOURCE_EVENT_URL` with `Accept: text/event-stream`:
+
+- Only a `200 OK` response with `Content-Type: text/event-stream` is accepted. Error pages and other documents are never parsed as events.
+- A sync is triggered for every dispatched event that contains a `data:` or `event:` field. Comment lines such as `: ping` and empty blocks (keep-alives) do not trigger a sync. Event content is not interpreted; an event only means "check the resource now".
+- Lines may be up to 1 MiB long; longer lines drop the connection.
+- After a failed attempt or a closed stream, websyncd reconnects after 2s, 4s, 8s, … up to 5 minutes (randomized by up to −50 % to spread load). The delay starts again at 2s after a connection that lasted at least one minute. A `retry:` field or a `Retry-After` header can raise the delay (capped at 5 minutes).
+- Events that occur while disconnected are not replayed; the regular `POLL_INTERVAL` polling remains the safety net.
 
 ### Log output details
 Each sync cycle produces structured log lines that explain:

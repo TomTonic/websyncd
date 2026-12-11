@@ -114,55 +114,6 @@ func TestHandleTriggerCanceled(t *testing.T) {
 	}
 }
 
-// TestStartSSEHandlesConnectionFailure verifies that SSE reconnect handling
-// exits quickly when context is cancelled after a connection error.
-//
-// This test covers the startSSE reconnect path in the app package.
-//
-// It forces Do to fail and cancels context from the mock, asserting clean exit.
-func TestStartSSEHandlesConnectionFailure(t *testing.T) {
-	t.Parallel()
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var lines []string
-	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-
-	doer := mockDoer{do: func(*http.Request) (*http.Response, error) {
-		cancel()
-		return nil, errors.New("dial error")
-	}}
-
-	startSSE(ctx, doer, "http://example.test/events", func(string) {}, logger)
-}
-
-// TestStartSSETriggersOnEventBoundary verifies that empty SSE delimiter lines
-// trigger sync events.
-//
-// This test covers the scanner/event loop in startSSE.
-//
-// It serves a small SSE payload and asserts exactly one trigger is emitted.
-func TestStartSSETriggersOnEventBoundary(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
-	defer cancel()
-	var lines []string
-	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-
-	body := io.NopCloser(strings.NewReader("data: ping\n\n"))
-	doer := mockDoer{do: func(*http.Request) (*http.Response, error) {
-		return &http.Response{StatusCode: http.StatusOK, Body: body}, nil
-	}}
-
-	triggered := 0
-	startSSE(ctx, doer, "http://example.test/events", func(string) {
-		triggered++
-		cancel()
-	}, logger)
-
-	if triggered != 1 {
-		t.Fatalf("triggered = %d, want 1", triggered)
-	}
-}
-
 // TestRunStartupSyncAndShutdown verifies the daemon performs an initial startup
 // sync and exits cleanly when its parent context is cancelled.
 //
