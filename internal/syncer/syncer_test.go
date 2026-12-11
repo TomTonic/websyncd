@@ -439,3 +439,46 @@ func TestSyncReportsProgress(t *testing.T) {
 		t.Fatalf("Progress called %d times, want at least 10", calls)
 	}
 }
+
+// TestSyncSkipsDownloadWhenServerVariesETagByEncoding verifies that an
+// unchanged resource is not downloaded again on every poll when the server
+// gives compressed and uncompressed responses different ETags, as
+// raw.githubusercontent.com does.
+//
+// This test covers the HEAD request of the syncer package with a real HTTP
+// client, whose transport asks for gzip on GET but not on HEAD.
+//
+// The server returns ETag W/"gz" when the request accepts gzip and "plain"
+// otherwise, and answers 304 when If-None-Match matches. The test syncs
+// twice and asserts that the second sync ends after the HEAD with 304.
+func TestSyncSkipsDownloadWhenServerVariesETagByEncoding(t *testing.T) {
+	var gets int
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		etag := `"plain"`
+		if strings.Contains(r.Header.Get("Accept-Encoding"), "gzip") {
+			etag = `W/"gz"`
+		}
+		w.Header().Set("ETag", etag)
+		if r.Header.Get("If-None-Match") == etag {
+			w.WriteHeader(http.StatusNotModified)
+			return
+		}
+		if r.Method == http.MethodGet {
+			gets++
+			_, _ = io.WriteString(w, "content")
+		}
+	}))
+	defer srv.Close()
+
+	s := &Syncer{Client: srv.Client(), Resource: srv.URL, OutputPath: filepath.Join(t.TempDir(), "out.txt")}
+	if _, err := s.SyncWithReport(t.Context()); err != nil {
+		t.Fatalf("first sync: %v", err)
+	}
+	report, err := s.SyncWithReport(t.Context())
+	if err != nil {
+		t.Fatalf("second sync: %v", err)
+	}
+	if gets != 1 || report.DownloadPerformed || report.DownloadSkipReason != "HEAD returned 304 Not Modified" {
+		t.Fatalf("second sync: gets = %d, report = %+v; want a single GET and a HEAD 304", gets, report)
+	}
+}
