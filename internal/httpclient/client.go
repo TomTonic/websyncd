@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/TomTonic/websyncd/internal/version"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
 )
@@ -44,6 +45,9 @@ type CloseFunc func() error
 // context was marked with WithStreaming have no body stall timeout at all.
 // A timeout produces an error wrapping ErrTimeout. A non-positive timeout
 // disables these limits.
+//
+// Every request carries the User-Agent "websyncd/<version> (+<project URL>)"
+// unless the caller sets one.
 //
 // Redirects are followed up to 10 hops, but never from https to http: such
 // a downgrade fails with an error wrapping ErrInsecureRedirect.
@@ -87,7 +91,10 @@ func newClient(timeout time.Duration, enableHTTP3 bool, tlsConfig *tls.Config) (
 	}
 
 	client := &http.Client{
-		Transport:     &timeoutTransport{next: transport, timeout: timeout},
+		Transport: &userAgentTransport{
+			next:      &timeoutTransport{next: transport, timeout: timeout},
+			userAgent: version.UserAgent(),
+		},
 		CheckRedirect: checkRedirect,
 	}
 	return client, closeFn

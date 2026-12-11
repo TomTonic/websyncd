@@ -17,6 +17,8 @@ jobs:
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0 # tags are needed for git describe
 
       - name: Setup Go
         uses: actions/setup-go@v7
@@ -35,10 +37,16 @@ jobs:
       - name: Build
         run: |
           mkdir -p dist
-          CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o dist/websyncd-linux-amd64 ./cmd/websyncd
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go build -o dist/websyncd-linux-arm64 ./cmd/websyncd
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=7 go build -o dist/websyncd-linux-armv7 ./cmd/websyncd
-          CGO_ENABLED=0 GOOS=linux GOARCH=arm GOARM=6 go build -o dist/websyncd-linux-armv6 ./cmd/websyncd
+          PKG=github.com/TomTonic/websyncd/internal/version
+          VERSION="$(git describe --tags --always --dirty)"
+          DATE="$(git show -s --format=%cI HEAD)"
+          LDFLAGS="-s -w -X ${PKG}.Version=${VERSION} -X ${PKG}.Commit=${GITHUB_SHA} -X ${PKG}.Date=${DATE}"
+          build() { CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags "${LDFLAGS}" -o "dist/websyncd-linux-$1" ./cmd/websyncd; }
+          GOARCH=amd64 build amd64
+          GOARCH=arm64 build arm64
+          GOARCH=arm GOARM=7 build armv7
+          GOARCH=arm GOARM=6 build armv6
+          echo "Built version ${VERSION}"
 
       - name: Verify built binaries
         run: |
