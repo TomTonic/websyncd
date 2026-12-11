@@ -53,6 +53,10 @@ jobs:
             const repo = context.repo.repo;
             const workflowId = "ci.yaml";
             const sha = context.sha;
+            // Only the CI run triggered by this tag push builds binaries
+            // whose embedded version is the tag; a run for the same commit
+            // on a branch would report a git-describe version instead.
+            const tag = process.env.GITHUB_REF_NAME;
             const maxAttempts = Number(process.env.CI_WAIT_MAX_ATTEMPTS || "40");
             const delayMs = Number(process.env.CI_WAIT_DELAY_MS || "15000");
 
@@ -66,7 +70,7 @@ jobs:
                 per_page: 20
               });
 
-              const runs = res.data.workflow_runs || [];
+              const runs = (res.data.workflow_runs || []).filter((run) => run.head_branch === tag);
               const successRun = runs.find((run) => run.status === "completed" && run.conclusion === "success");
               if (successRun) {
                 core.info(`Using CI run ${successRun.id}`);
@@ -80,7 +84,7 @@ jobs:
                 return;
               }
 
-              core.info(`No completed successful CI run for ${sha} yet (attempt ${attempt}/${maxAttempts}); waiting...`);
+              core.info(`No completed successful CI run for ${tag} (${sha}) yet (attempt ${attempt}/${maxAttempts}); waiting...`);
               await new Promise((resolve) => setTimeout(resolve, delayMs));
             }
 
