@@ -343,7 +343,7 @@ func TestAltSvcTransportNoUpgradeWhenNoAltSvc(t *testing.T) {
 // plain *http.Client and that the CloseFunc completes without error.
 func TestNewReturnsStdClientWhenHTTP3Disabled(t *testing.T) {
 	client, closeFn := New(2*time.Second, false)
-	if _, ok := client.(*http.Client); !ok {
+	if _, ok := client.(*redactingClient); !ok {
 		t.Fatalf("expected standard http.Client when HTTP/3 disabled")
 	}
 	if err := closeFn(); err != nil {
@@ -362,10 +362,11 @@ func TestNewReturnsAltSvcClientWhenHTTP3Enabled(t *testing.T) {
 	client, closeFn := New(2*time.Second, true)
 	defer func() { _ = closeFn() }()
 
-	hc, ok := client.(*http.Client)
+	rc, ok := client.(*redactingClient)
 	if !ok {
-		t.Fatalf("expected *http.Client, got %T", client)
+		t.Fatalf("expected *redactingClient, got %T", client)
 	}
+	hc := rc.Client
 	ua, ok := hc.Transport.(*userAgentTransport)
 	if !ok {
 		t.Fatalf("expected userAgentTransport, got %T", hc.Transport)

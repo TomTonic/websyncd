@@ -30,7 +30,7 @@ func (r *recordingDoer) Do(_ *http.Request) (*http.Response, error) {
 // CloseFunc completes without error.
 func TestNewBuildsWorkingClientWithHTTP3Disabled(t *testing.T) {
 	client, closeFn := New(2*time.Second, false)
-	if _, ok := client.(*http.Client); !ok {
+	if _, ok := client.(*redactingClient); !ok {
 		t.Fatalf("expected *http.Client when HTTP/3 disabled, got %T", client)
 	}
 	if err := closeFn(); err != nil {

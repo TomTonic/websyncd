@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/format"
+	"github.com/TomTonic/websyncd/internal/redact"
 )
 
 // HTTPDoer is the minimal HTTP interface required by Syncer. *http.Client and
@@ -147,7 +148,7 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 		return report, nil
 	}
 	if getResp.StatusCode < 200 || getResp.StatusCode >= 300 {
-		err = fmt.Errorf("GET %s failed: %s", s.Resource, getResp.Status)
+		err = fmt.Errorf("GET %s failed: %s", redact.URL(s.Resource), getResp.Status)
 		s.logf("sync GET failed before body transfer: protocol=%s error=%v", report.Protocol, err)
 		return report, err
 	}

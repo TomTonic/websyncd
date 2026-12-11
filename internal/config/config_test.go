@@ -340,3 +340,37 @@ func TestLoadFromEnvOutputFileAttributes(t *testing.T) {
 		}
 	})
 }
+
+// TestValidateURLRedactsSecretsInErrors verifies that a startup error about
+// a malformed RESOURCE_URL does not print the credentials or tokens it
+// contains into the container log.
+//
+// This test covers URL validation in the config package.
+//
+// It validates URLs that fail parsing and that lack a host, both carrying a
+// password and a token, and asserts that the error names the variable but
+// not the secrets.
+func TestValidateURLRedactsSecretsInErrors(t *testing.T) {
+	cases := []struct {
+		name string
+		in   string
+	}{
+		{"unparsable url", "https://user:hunter2@exa mple.com/?token=s3cr3t"},
+		{"missing host", "https://user:hunter2@/?token=s3cr3t"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			err := validateURL(tc.in, "RESOURCE_URL")
+			if err == nil {
+				t.Fatalf("validateURL(%q) = nil, want error", tc.in)
+			}
+			msg := err.Error()
+			if !strings.Contains(msg, "RESOURCE_URL") {
+				t.Fatalf("error does not name the variable: %s", msg)
+			}
+			if strings.Contains(msg, "hunter2") || strings.Contains(msg, "s3cr3t") {
+				t.Fatalf("error leaks secrets: %s", msg)
+			}
+		})
+	}
+}
