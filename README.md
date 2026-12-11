@@ -12,7 +12,7 @@ websyncd is a small Go daemon that keeps a local file in sync with a remote HTTP
 - **Instance locking** — holds an exclusive `flock` on a lock file in `$TMPDIR` (keyed by a SHA-256 of the resource URL + output path) to prevent two daemons from racing over the same file. The operating system releases the lock when the process exits, even after `SIGKILL` or an OOM kill, so a restarted instance can start immediately.
 - **Graceful shutdown** — handles `SIGINT` / `SIGTERM` and stops all goroutines cleanly.
 - **Operational logging** — emits detailed sync diagnostics: trigger source, download decision, local replace/skip decision, protocol (`HTTP`/`HTTPS` + HTTP version), transfer rate, size delta, and freshness delta.
-- **Heartbeat endpoints** — optional probe endpoints for orchestration: `GET /healthz` (liveness from internal heartbeat, independent of poll interval or upstream availability) and `GET /readyz` (readiness after first successful upstream response).
+- **Heartbeat endpoints** — optional probe endpoints for orchestration: `GET /healthz` (liveness: internal ticker running and no sync stuck, independent of upstream availability) and `GET /readyz` (readiness: a sync has succeeded and the last 3 syncs did not all fail).
 - **Secret-safe logging** — URLs are redacted in logs, probe responses and error messages: credentials (`user:password@`) are removed and query values are replaced by `REDACTED` (e.g. `https://example.com/feed?token=REDACTED`), so access tokens in `RESOURCE_URL` or `RESOURCE_EVENT_URL` do not end up in container logs.
 - **Container-friendly configuration** — all settings are read from environment variables; no config files required.
 
@@ -95,7 +95,7 @@ The published `ghcr.io/tomtonic/websyncd:latest` image is multi-arch (linux/amd6
 | `OUTPUT_FILE_ATTRIBUTES` | no   | `—`      | Optional output file attributes in format `uid:gid:mode` (for example `1000:1000:0644`). When set, replacements are written with exactly these owner/group/permissions. When unset and target exists, owner/group/permissions are inherited from the existing file. When unset and target does not exist, owner/group follow process defaults and permissions default to `ugo+r` (`0644`). |
 | `POLL_INTERVAL`      | no       | `1h`    | How often to poll the remote resource (Go duration string, e.g. `30s`, `5m`). The minimum value is 5 seconds. |
 | `WEBHOOK_ADDR`       | no       | `—`      | If set, start an HTTP webhook server that accepts `POST /` to trigger an immediate sync attempt (e.g. `127.0.0.1:8080` or `:9000`). Must be `host:port` where `host` is an IP address, hostname, or empty and `port` is a numeric port. If the address cannot be bound (for example because the port is in use), websyncd exits with an error at startup. |
-| `HEARTBEAT_ADDR`     | no       | `—`      | If set, start HTTP probe endpoints at this address (e.g. `127.0.0.1:8081` or `:8081`). `GET /healthz` reports liveness (internal daemon heartbeat), `GET /readyz` reports readiness (first successful upstream response). See Heartbeat endpoints section for status codes. Must be `host:port` where `host` is an IP address, hostname, or empty and `port` is a numeric port. If the address cannot be bound, websyncd exits with an error at startup. |
+| `HEARTBEAT_ADDR`     | no       | `—`      | If set, start HTTP probe endpoints at this address (e.g. `127.0.0.1:8081` or `:8081`). `GET /healthz` reports liveness, `GET /readyz` reports readiness. See Heartbeat endpoints section for status codes. Must be `host:port` where `host` is an IP address, hostname, or empty and `port` is a numeric port. If the address cannot be bound, websyncd exits with an error at startup. |
 | `HTTP_TIMEOUT`       | no       | `30s`    | Upper bound for each waiting phase of an HTTP request, not for its total duration: connection setup (TCP dial, TLS/QUIC handshake), the wait for the response headers, and the time the response body may stall without receiving any data. A download that keeps receiving data may take longer than this value. The `RESOURCE_EVENT_URL` stream has no body stall limit, because event streams can legitimately stay silent between events. |
 | `LOCK_TTL`           | no       | —        | **Deprecated, ignored.** The instance lock no longer expires; it is released by the operating system when the holding process exits. If set, a warning is logged at startup. |
 | `ENABLE_HTTP3`       | no       | `true`   | Set to `false` to disable HTTP/3 Auto-Upgrade entirely (useful when QUIC is blocked or causes problems). When `true` (default), the first request to an origin uses TCP; if the server's `Alt-Svc` response header advertises `h3`, subsequent requests use HTTP/3 (QUIC) automatically. A per-origin cooldown of ~7 minutes prevents repeated QUIC retries after a failure. |
@@ -106,14 +106,18 @@ Unset or empty optional variables use their defaults. A variable that is set to 
 
 ### Semantics and Status Codes of HTTP Probing Endpoints
 
-- `/healthz` (Liveness)
-  - `200 OK`: Internal daemon loop is responsive (heartbeat firing every 15s).
-  - `500 Internal Server Error`: Loop heartbeat stalled (reason: `loop_heartbeat_stalled` or `loop_heartbeat_missing`).
-  
-- `/readyz` (Readiness)
-  - `200 OK`: At least one successful upstream response received and failure rate acceptable.
-  - `500 Internal Server Error`: Resource not accessible (reason: `resource_not_accessible` if no success yet, `resource_recently_unavailable` if failure rate > 50%).
-  - `503 Service Unavailable`: Initial sync pending (never attempted).
+Both endpoints answer `GET` with a small `key=value` text body (`status`, `probe`, `reason`, `loop_beat_age`, `last_success_age`, `last_failure_age`, `consecutive_failures`, `sync_in_progress`, `sync_progress_age` while a sync runs, and `last_error` with URLs redacted).
+
+- `/healthz` (Liveness): "is the process working, or should it be restarted?" It does not depend on the upstream.
+  - `200 OK`: the internal 5s ticker is running and no sync is stuck.
+  - `500`, `reason=loop_heartbeat_stalled` (or `loop_heartbeat_missing`): the internal ticker has not fired for more than 17s.
+  - `500`, `reason=sync_stalled`: a sync is running and has made no progress (no connection step, no response, no body data, no file operation) for more than `2 × HTTP_TIMEOUT + 10s` (70s with the default). Because `HTTP_TIMEOUT` aborts stalled network operations, this only happens if the sync hangs, for example on a blocked file system. Long downloads that keep receiving data stay healthy.
+
+- `/readyz` (Readiness): "is the synced file current?" It depends only on recent sync results, not on uptime or lifetime counters.
+  - `503 Service Unavailable`, `reason=initial_sync_pending`: no sync has finished yet.
+  - `500`, `reason=resource_not_accessible`: no sync has succeeded yet, and at least one has failed.
+  - `500`, `reason=resource_recently_unavailable`: the last 3 syncs failed in a row. With the automatic retries this happens roughly 35s into an outage.
+  - `200 OK`: otherwise; in particular immediately after the next successful sync.
 
 ### Examples
 

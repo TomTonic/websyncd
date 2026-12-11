@@ -5,6 +5,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -398,5 +399,43 @@ func TestHeadUsesConditionalHeaders(t *testing.T) {
 	}
 	if got := fc.headers[2].Get("If-Modified-Since"); got != "Wed, 21 Oct 2015 07:28:00 GMT" {
 		t.Fatalf("If-Modified-Since = %q", got)
+	}
+}
+
+// TestSyncReportsProgress verifies that a running sync keeps signalling
+// progress through all phases, so the daemon's liveness probe can tell a
+// slow but working sync from a hung one.
+//
+// This test covers the Progress hook of the syncer package with a real HTTP
+// server (connection, request, response and body phases).
+//
+// It downloads a body in several chunks and asserts that Progress was called
+// for the protocol steps and for the body.
+func TestSyncReportsProgress(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodHead {
+			return
+		}
+		for i := 0; i < 4; i++ {
+			_, _ = io.WriteString(w, strings.Repeat("x", 40*1024))
+			w.(http.Flusher).Flush()
+		}
+	}))
+	defer srv.Close()
+
+	calls := 0
+	s := &Syncer{
+		Client:     srv.Client(),
+		Resource:   srv.URL,
+		OutputPath: filepath.Join(t.TempDir(), "out"),
+		Progress:   func() { calls++ },
+	}
+	if err := s.Sync(context.Background()); err != nil {
+		t.Fatalf("Sync: %v", err)
+	}
+	// HEAD and GET each: connect/conn/write/first byte; plus body reads and
+	// the final file steps.
+	if calls < 10 {
+		t.Fatalf("Progress called %d times, want at least 10", calls)
 	}
 }

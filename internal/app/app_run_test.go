@@ -55,7 +55,7 @@ func (m *mockReportSyncer) SyncWithReport(context.Context) (syncer.SyncReport, e
 func TestHandleTriggerSuccess(t *testing.T) {
 	var lines []string
 	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	health := newHealthState(time.Now())
+	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{report: syncer.SyncReport{DownloadPerformed: true}}
 
 	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
@@ -80,7 +80,7 @@ func TestHandleTriggerSuccess(t *testing.T) {
 func TestHandleTriggerFailure(t *testing.T) {
 	var lines []string
 	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	health := newHealthState(time.Now())
+	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{err: errors.New("boom")}
 
 	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
@@ -106,7 +106,7 @@ func TestHandleTriggerFailure(t *testing.T) {
 func TestHandleTriggerCanceled(t *testing.T) {
 	var lines []string
 	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	health := newHealthState(time.Now())
+	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{err: context.Canceled}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -242,7 +242,7 @@ func lockAcquireForTest(resource, output string) (testLease, error) {
 func TestHandleTriggerCancellationErrorWithoutShutdown(t *testing.T) {
 	var lines []string
 	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
-	health := newHealthState(time.Now())
+	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{err: context.Canceled}
 
 	if got := handleTrigger(context.Background(), syncerMock, health, logger, "test"); got != syncFailed {

@@ -76,6 +76,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 	for {
 		n, readErr := body.Read(buf)
 		if n > 0 {
+			s.progress()
 			written, writeErr := tmp.Write(buf[:n])
 			result.TransferredBytes += int64(written)
 			if writeErr != nil {
@@ -153,6 +154,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 		}
 	}
 
+	s.progress()
 	if equal, eqErr := filesEqualIfPresent(tmpPath, s.OutputPath); eqErr != nil {
 		return result, eqErr
 	} else if equal {
@@ -163,6 +165,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 		return result, nil
 	}
 
+	s.progress()
 	if err := os.Rename(tmpPath, s.OutputPath); err != nil {
 		return result, err
 	}

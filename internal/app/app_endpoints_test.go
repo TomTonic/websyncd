@@ -85,7 +85,7 @@ func TestBindEndpointsClosesEarlierListenersOnFailure(t *testing.T) {
 	free := deadAddr(t)
 
 	cfg := &config.Config{WebhookAddr: free, HeartbeatAddr: busy.Addr().String()}
-	if _, err = bindEndpoints(cfg, func(string) {}, newHealthState(time.Now()), log.New(io.Discard, "", 0)); err == nil {
+	if _, err = bindEndpoints(cfg, func(string) {}, newHealthState(time.Now(), 30*time.Second), log.New(io.Discard, "", 0)); err == nil {
 		t.Fatal("bindEndpoints succeeded with a busy heartbeat port")
 	}
 	again, err := net.Listen("tcp", free)
@@ -104,7 +104,7 @@ func TestBindEndpointsClosesEarlierListenersOnFailure(t *testing.T) {
 // It serves the heartbeat handler, requests /healthz, cancels the context
 // and asserts that serve returns and the address no longer accepts requests.
 func TestEndpointServesUntilShutdown(t *testing.T) {
-	ep, err := bindEndpoint("heartbeat endpoint", "127.0.0.1:0", heartbeatHandler(newHealthState(time.Now())))
+	ep, err := bindEndpoint("heartbeat endpoint", "127.0.0.1:0", heartbeatHandler(newHealthState(time.Now(), 30*time.Second)))
 	if err != nil {
 		t.Fatalf("bindEndpoint: %v", err)
 	}

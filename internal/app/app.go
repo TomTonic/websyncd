@@ -8,7 +8,6 @@ import (
 	"log"
 	"os"
 	"os/signal"
-	"sync"
 	"syscall"
 	"time"
 
@@ -82,6 +81,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	defer func() { _ = l.Release() }()
 	logger.Printf("lock acquired")
 
+	health := newHealthState(time.Now(), cfg.HTTPTimeout)
 	s := &syncer.Syncer{
 		Client:                  doer,
 		Resource:                cfg.ResourceURL,
@@ -93,10 +93,10 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 		OutputFileMode:          cfg.OutputFileMode,
 		OutputFileUID:           cfg.OutputFileUID,
 		OutputFileGID:           cfg.OutputFileGID,
+		Progress:                func() { health.recordProgress(time.Now()) },
 	}
 	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
-	health := newHealthState(time.Now())
 
 	triggers := make(chan string, 1)
 	trigger := makeTriggerSender(triggers, logger)
@@ -171,86 +171,5 @@ func startHeartbeatAndPollTrigger(ctx context.Context, ticks <-chan time.Time, h
 				trigger("poll")
 			}
 		}
-	}
-}
-
-// healthState tracks sync execution metrics for operational health checks.
-// All methods are safe for concurrent use.
-type healthState struct {
-	mu            sync.RWMutex
-	startedAt     time.Time
-	lastLoopBeat  time.Time
-	lastSyncAt    time.Time
-	lastSuccessAt time.Time
-	lastFailureAt time.Time
-	lastError     string
-	syncTotal     uint64
-	syncSuccess   uint64
-	syncFailure   uint64
-}
-
-func newHealthState(now time.Time) *healthState {
-	return &healthState{startedAt: now, lastLoopBeat: now}
-}
-
-func (s *healthState) recordSyncStart(now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.syncTotal++
-	s.lastSyncAt = now
-}
-
-func (s *healthState) recordSyncSuccess(now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.syncSuccess++
-	s.lastSuccessAt = now
-	s.lastError = ""
-}
-
-func (s *healthState) recordSyncFailure(now time.Time, err error) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.syncFailure++
-	s.lastFailureAt = now
-	if err != nil {
-		s.lastError = err.Error()
-	}
-}
-
-func (s *healthState) recordLoopBeat(now time.Time) {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	s.lastLoopBeat = now
-}
-
-// healthSnapshot is a point-in-time view of health metrics.
-type healthSnapshot struct {
-	Now           time.Time
-	Uptime        time.Duration
-	LastLoopBeat  time.Time
-	LastSyncAt    time.Time
-	LastSuccessAt time.Time
-	LastFailureAt time.Time
-	LastError     string
-	SyncTotal     uint64
-	SyncSuccess   uint64
-	SyncFailure   uint64
-}
-
-func (s *healthState) snapshot(now time.Time) healthSnapshot {
-	s.mu.RLock()
-	defer s.mu.RUnlock()
-	return healthSnapshot{
-		Now:           now,
-		Uptime:        now.Sub(s.startedAt),
-		LastLoopBeat:  s.lastLoopBeat,
-		LastSyncAt:    s.lastSyncAt,
-		LastSuccessAt: s.lastSuccessAt,
-		LastFailureAt: s.lastFailureAt,
-		LastError:     s.lastError,
-		SyncTotal:     s.syncTotal,
-		SyncSuccess:   s.syncSuccess,
-		SyncFailure:   s.syncFailure,
 	}
 }
