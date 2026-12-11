@@ -151,6 +151,9 @@ jobs:
           subject-name: ${{ steps.meta.outputs.image }}
           subject-digest: ${{ steps.push.outputs.digest }}
           push-to-registry: true
+          # Storage records exist only for organization-owned repositories;
+          # this repository is user-owned, so creating one would fail.
+          create-storage-record: false
 
       # The release is created as a draft with GitHub-generated notes as a
       # placeholder: replace the notes, then publish it manually.
