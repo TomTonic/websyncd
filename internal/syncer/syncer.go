@@ -113,6 +113,9 @@ type SyncReport struct {
 // Validators are kept in memory only: after a restart the first sync always
 // downloads (but does not replace an identical file).
 //
+// The HEAD request asks for the same content encoding (gzip) as the GET, so
+// servers that give each encoding its own ETag report matching validators.
+//
 // Before any request, Sync runs CheckOutput: if the output file could not be
 // written, it returns that *OutputAccessError without contacting the server.
 //
@@ -264,6 +267,12 @@ func (s *Syncer) head(ctx context.Context) (resp *http.Response, needGet bool, r
 	if err != nil {
 		return nil, false, "failed to build HEAD request", err
 	}
+	// The transport asks for gzip on GET but not on HEAD. Servers such as
+	// raw.githubusercontent.com give the gzip variant a different ETag, so
+	// without this header the HEAD validators never match the remembered
+	// GET validators and every sync downloads the full body again. HEAD has
+	// no body, so the header costs nothing.
+	req.Header.Set("Accept-Encoding", "gzip")
 	if s.etag != "" {
 		req.Header.Set("If-None-Match", s.etag)
 	}
