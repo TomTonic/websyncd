@@ -76,7 +76,6 @@ func TestRunRedactsURLSecretsInLogs(t *testing.T) {
 		OutputPath:               filepath.Join(t.TempDir(), "out.txt"),
 		PollInterval:             time.Hour,
 		HTTPTimeout:              2 * time.Second,
-		LockTTL:                  time.Minute,
 		DownloadProgressInterval: time.Second,
 	}
 

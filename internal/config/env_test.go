@@ -92,7 +92,6 @@ func TestLoadFromEnvRejectsInvalidOptionalValues(t *testing.T) {
 		{"POLL_INTERVAL", "30"},
 		{"POLL_INTERVAL", "1s"},
 		{"HTTP_TIMEOUT", "abc"},
-		{"LOCK_TTL", "-5m"},
 		{"DOWNLOAD_PROGRESS_INTERVAL", "0"},
 		{"ENABLE_HTTP3", "flase"},
 		{"MAX_DOWNLOAD_BYTES", "10XB"},
@@ -140,5 +139,34 @@ func TestLoadFromEnvParsesSizeUnits(t *testing.T) {
 	}
 	if cfg.MaxDownloadBytes != 10<<20 {
 		t.Fatalf("MaxDownloadBytes = %d, want %d", cfg.MaxDownloadBytes, 10<<20)
+	}
+}
+
+// TestLoadFromEnvWarnsAboutDeprecatedLockTTL verifies that existing setups
+// that still set LOCK_TTL keep starting, but are told that the setting no
+// longer has any effect.
+//
+// This test covers the handling of deprecated variables in LoadFromEnv.
+//
+// It sets LOCK_TTL (even to a value that would not parse) and asserts that
+// loading succeeds with a warning naming LOCK_TTL, and that no warning is
+// produced when the variable is unset.
+func TestLoadFromEnvWarnsAboutDeprecatedLockTTL(t *testing.T) {
+	t.Setenv("RESOURCE_URL", "https://example.invalid/data")
+	t.Setenv("OUTPUT_PATH", "/tmp/data.txt")
+
+	t.Setenv("LOCK_TTL", "")
+	cfg, err := LoadFromEnv()
+	if err != nil || len(cfg.Warnings) != 0 {
+		t.Fatalf("unset LOCK_TTL: err=%v warnings=%v, want none", err, cfg.Warnings)
+	}
+
+	t.Setenv("LOCK_TTL", "-5m")
+	cfg, err = LoadFromEnv()
+	if err != nil {
+		t.Fatalf("LoadFromEnv() error = %v, want success", err)
+	}
+	if len(cfg.Warnings) != 1 || !strings.Contains(cfg.Warnings[0], "LOCK_TTL") {
+		t.Fatalf("warnings = %v, want one LOCK_TTL deprecation", cfg.Warnings)
 	}
 }

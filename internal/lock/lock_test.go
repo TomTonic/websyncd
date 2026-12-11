@@ -1,209 +1,270 @@
 package lock
 
 import (
+	"bufio"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
-	"strconv"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
 
-// TestAcquirePreventsConcurrentExecution verifies that starting a second
-// identical daemon instance is blocked while the first is running.
-//
-// This test covers the Acquire function in the lock package, which guards
-// against duplicate syncer processes writing to the same output file.
-//
-// It acquires a lock, attempts a second acquisition for the same
-// resource/output pair, and asserts ErrLocked is returned. It then releases
-// the first lock and confirms a third acquisition succeeds.
-func TestAcquirePreventsConcurrentExecution(t *testing.T) {
-	// User perspective: starting a second identical daemon instance should be blocked.
-	// System perspective: first lock acquisition wins, second fails until release.
-	// Code perspective: O_CREATE|O_EXCL lock file should return ErrLocked.
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-
-	now := time.Now()
-	first, err := Acquire(
-		"https://example.invalid/resource",
-		"/tmp/file",
-		30*time.Second,
-		func() time.Time { return now },
-	)
-	if err != nil {
-		t.Fatalf("first Acquire() error = %v", err)
-	}
-	defer func() { _ = first.Release() }()
-
-	second, err := Acquire(
-		"https://example.invalid/resource",
-		"/tmp/file",
-		30*time.Second,
-		func() time.Time { return now.Add(time.Second) },
-	)
-	if !errors.Is(err, ErrLocked) {
-		t.Fatalf("second Acquire() err = %v, want ErrLocked", err)
-	}
-	if second != nil {
-		t.Fatalf("second lock should be nil")
-	}
-
-	if releaseErr := first.Release(); releaseErr != nil {
-		t.Fatalf("Release() error = %v", releaseErr)
-	}
-	third, err := Acquire(
-		"https://example.invalid/resource",
-		"/tmp/file",
-		30*time.Second,
-		func() time.Time { return now.Add(2 * time.Second) },
-	)
-	if err != nil {
-		t.Fatalf("third Acquire() error = %v", err)
-	}
-	_ = third.Release()
+// isolate points the lock directory to a fresh temporary directory.
+func isolate(t *testing.T) string {
+	t.Helper()
+	d := t.TempDir()
+	old := dir
+	dir = func() string { return d }
+	t.Cleanup(func() { dir = old })
+	return d
 }
 
-// TestAcquireRemovesStaleLock verifies that a lock left by a crashed process
-// is cleaned up automatically so the daemon can self-heal.
+// TestAcquireIsExclusiveWhileHeld verifies that a second websyncd instance
+// for the same resource and output file cannot start while the first one is
+// running, no matter how long the first one has been running.
 //
-// This test covers the Acquire function in the lock package.
+// This test covers Acquire and Release in the lock package.
 //
-// It writes a lock file with a timestamp two hours in the past, then asserts
-// that Acquire succeeds by treating the old lock as expired.
-func TestAcquireRemovesStaleLock(t *testing.T) {
-	// User perspective: stale crashed process lock should self-heal automatically.
-	// System perspective: expired timestamp permits lock takeover.
-	// Code perspective: stale lock file is deleted before re-acquiring.
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-
-	path := lockPath("https://example.invalid/resource", "/tmp/file")
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	staleTs := time.Now().Add(-2 * time.Hour).Unix()
-	if err := os.WriteFile(path, []byte("pid=1\ntimestamp="+strconv.FormatInt(staleTs, 10)+"\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-
-	l, err := Acquire("https://example.invalid/resource", "/tmp/file", time.Minute, time.Now)
+// It acquires a lock, asserts that a second Acquire fails with ErrLocked,
+// that a different resource/output pair is unaffected, and that the lock
+// can be re-acquired after Release.
+func TestAcquireIsExclusiveWhileHeld(t *testing.T) {
+	isolate(t)
+	l, err := Acquire("https://example.test/a", "/out/a")
 	if err != nil {
-		t.Fatalf("Acquire() error = %v", err)
+		t.Fatalf("first Acquire: %v", err)
+	}
+	if _, err = Acquire("https://example.test/a", "/out/a"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second Acquire err = %v, want ErrLocked", err)
+	}
+	other, err := Acquire("https://example.test/b", "/out/a")
+	if err != nil {
+		t.Fatalf("Acquire for other resource: %v", err)
+	}
+	_ = other.Release()
+
+	if err = l.Release(); err != nil {
+		t.Fatalf("Release: %v", err)
+	}
+	again, err := Acquire("https://example.test/a", "/out/a")
+	if err != nil {
+		t.Fatalf("Acquire after Release: %v", err)
+	}
+	_ = again.Release()
+}
+
+// TestAcquireConcurrentHasSingleWinner verifies that instances racing for
+// the same lock never both believe they hold it.
+//
+// This test covers the race between Acquire, Release and the lock file
+// replacement in the lock package.
+//
+// N goroutines repeatedly acquire and release the same lock; a shared
+// counter asserts that at most one holder exists at any time and that every
+// round had exactly one winner among simultaneous attempts.
+func TestAcquireConcurrentHasSingleWinner(t *testing.T) {
+	isolate(t)
+	const workers, rounds = 8, 50
+	var holders, maxHolders atomic.Int32
+	for round := 0; round < rounds; round++ {
+		var wg sync.WaitGroup
+		var winners atomic.Int32
+		start := make(chan struct{})
+		locks := make(chan *Lock, workers)
+		for w := 0; w < workers; w++ {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				<-start
+				l, err := Acquire("https://example.test/race", "/out/race")
+				if err != nil {
+					if !errors.Is(err, ErrLocked) {
+						t.Errorf("Acquire: %v", err)
+					}
+					return
+				}
+				winners.Add(1)
+				if n := holders.Add(1); n > maxHolders.Load() {
+					maxHolders.Store(n)
+				}
+				locks <- l
+			}()
+		}
+		close(start)
+		wg.Wait()
+		close(locks)
+		if winners.Load() != 1 {
+			t.Fatalf("round %d: %d winners, want exactly 1", round, winners.Load())
+		}
+		for l := range locks {
+			holders.Add(-1)
+			_ = l.Release()
+		}
+	}
+	if maxHolders.Load() != 1 {
+		t.Fatalf("max simultaneous holders = %d, want 1", maxHolders.Load())
+	}
+}
+
+// TestAcquireAfterHolderIsKilled verifies that after a crash (SIGKILL, OOM
+// kill) of a running instance, a restarted instance can take over at once
+// instead of failing until some timeout expires.
+//
+// This test covers the crash safety of the lock package with a real second
+// process.
+//
+// It starts a helper process that acquires the lock, checks that the lock is
+// held, kills the helper with SIGKILL, and asserts that Acquire succeeds
+// immediately although the lock file is still present.
+func TestAcquireAfterHolderIsKilled(t *testing.T) {
+	d := isolate(t)
+	cmd := exec.Command(os.Args[0], "-test.run=^TestHelperHoldLock$") //nolint:gosec // G204: re-executes the test binary
+	cmd.Env = append(os.Environ(), "WEBSYNCD_LOCK_HELPER=1", "WEBSYNCD_LOCK_DIR="+d)
+	stdout, err := cmd.StdoutPipe()
+	if err != nil {
+		t.Fatalf("StdoutPipe: %v", err)
+	}
+	if err = cmd.Start(); err != nil {
+		t.Fatalf("start helper: %v", err)
+	}
+	defer func() { _ = cmd.Process.Kill(); _ = cmd.Wait() }()
+	line, readErr := bufio.NewReader(stdout).ReadString('\n')
+	if readErr != nil || line != "locked\n" {
+		t.Fatalf("helper did not acquire lock: %q, %v", line, err)
+	}
+
+	if _, err = Acquire("https://example.test/crash", "/out/crash"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("Acquire while helper alive err = %v, want ErrLocked", err)
+	}
+	if err = cmd.Process.Kill(); err != nil {
+		t.Fatalf("kill helper: %v", err)
+	}
+	_ = cmd.Wait()
+	if _, err = os.Stat(lockPath("https://example.test/crash", "/out/crash")); err != nil {
+		t.Fatalf("lock file should survive SIGKILL: %v", err)
+	}
+
+	l, err := Acquire("https://example.test/crash", "/out/crash")
+	if err != nil {
+		t.Fatalf("Acquire after SIGKILL: %v", err)
 	}
 	_ = l.Release()
 }
 
-// TestReleaseNil confirms Release is safe to call on a nil Lock.
-//
-// This test covers the idempotency of Release: calling Release on a nil
-// receiver must not return an error so callers can safely defer Release.
-func TestReleaseNil(t *testing.T) {
-	var l *Lock
-	if err := l.Release(); err != nil {
-		t.Fatalf("Release() on nil returned error: %v", err)
+// TestHelperHoldLock is not a real test: TestAcquireAfterHolderIsKilled runs
+// it in a child process to hold the lock until the child is killed.
+func TestHelperHoldLock(t *testing.T) {
+	if os.Getenv("WEBSYNCD_LOCK_HELPER") != "1" {
+		t.Skip("helper process only")
 	}
+	d := os.Getenv("WEBSYNCD_LOCK_DIR")
+	dir = func() string { return d }
+	if _, err := Acquire("https://example.test/crash", "/out/crash"); err != nil {
+		t.Fatalf("helper Acquire: %v", err)
+	}
+	_, _ = os.Stdout.WriteString("locked\n")
+	time.Sleep(time.Minute)
 }
 
-// TestReleaseAfterManualRemove checks Release handles a missing lock file gracefully.
+// TestReleaseIsIdempotent verifies that shutting down twice, or with a nil
+// lock, never fails.
 //
-// This test covers the scenario where an external agent removes the lock file
-// before Release is called. Release should succeed (be a no-op) and return nil.
-func TestReleaseAfterManualRemove(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-
-	l, err := Acquire("https://example.invalid/res", "/tmp/out", time.Minute, time.Now)
+// This test covers Release in the lock package.
+//
+// It releases a nil lock and an acquired lock twice, and asserts that the
+// lock file is removed after the first release.
+func TestReleaseIsIdempotent(t *testing.T) {
+	isolate(t)
+	var nilLock *Lock
+	if err := nilLock.Release(); err != nil {
+		t.Fatalf("nil Release: %v", err)
+	}
+	l, err := Acquire("https://example.test/r", "/out/r")
 	if err != nil {
-		t.Fatalf("Acquire() error = %v", err)
-	}
-
-	// Remove the file ourselves and then call Release; Release should return nil.
-	if err := os.Remove(l.path); err != nil {
-		t.Fatalf("Remove(lockfile) error = %v", err)
+		t.Fatalf("Acquire: %v", err)
 	}
 	if err := l.Release(); err != nil {
-		t.Fatalf("Release() after manual remove returned error: %v", err)
+		t.Fatalf("first Release: %v", err)
+	}
+	if _, err := os.Stat(l.path); !os.IsNotExist(err) {
+		t.Fatalf("lock file still present after Release: %v", err)
+	}
+	if err := l.Release(); err != nil {
+		t.Fatalf("second Release: %v", err)
 	}
 }
 
-// TestIsStaleCoversMissingAndMalformedAndFresh exercises isStale for missing,
-// malformed, fresh and expired timestamps.
+// TestAcquireReportsUnusableDirectory verifies that a misconfigured temp
+// directory produces a clear error instead of a misleading "already
+// running" message.
 //
-// This test covers the parsing and TTL logic of isStale by creating files with
-// no timestamp, a non-numeric timestamp, a recent timestamp (not stale) and an
-// old timestamp (stale). It asserts the boolean result is correct in each case.
-func TestIsStaleCoversMissingAndMalformedAndFresh(t *testing.T) {
-	tmp := t.TempDir()
-	t.Setenv("TMPDIR", tmp)
-
-	path := lockPath("https://example.invalid/res", "/tmp/out")
-	// Ensure missing file returns true (considered stale)
-	if !isStale(path, time.Minute, time.Now) {
-		t.Fatalf("isStale(missing file) = false, want true")
-	}
-
-	// Malformed timestamp -> stale
-	if err := os.MkdirAll(filepath.Dir(path), 0o750); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
-	}
-	if err := os.WriteFile(path, []byte("pid=1\ntimestamp=notanint\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-	if !isStale(path, time.Minute, time.Now) {
-		t.Fatalf("isStale(malformed timestamp) = false, want true")
-	}
-
-	// Fresh timestamp -> not stale
-	now := time.Now()
-	ts := strconv.FormatInt(now.Unix(), 10)
-	if err := os.WriteFile(path, []byte("pid=1\ntimestamp="+ts+"\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-	if isStale(path, 5*time.Minute, func() time.Time { return now }) {
-		t.Fatalf("isStale(fresh timestamp) = true, want false")
-	}
-
-	// Old timestamp -> stale
-	old := now.Add(-10 * time.Minute)
-	tsOld := strconv.FormatInt(old.Unix(), 10)
-	if err := os.WriteFile(path, []byte("pid=1\ntimestamp="+tsOld+"\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
-	}
-	if !isStale(path, 5*time.Minute, func() time.Time { return now }) {
-		t.Fatalf("isStale(old timestamp) = false, want true")
+// This test covers the error path of Acquire in the lock package.
+//
+// It points the lock directory to a missing path and asserts an error that
+// is not ErrLocked.
+func TestAcquireReportsUnusableDirectory(t *testing.T) {
+	d := isolate(t)
+	dir = func() string { return filepath.Join(d, "missing") }
+	_, err := Acquire("https://example.test/x", "/out/x")
+	if err == nil || errors.Is(err, ErrLocked) {
+		t.Fatalf("Acquire err = %v, want I/O error", err)
 	}
 }
 
-// TestAcquireRemoveFails simulates a failure to remove a stale lock file by
-// making the parent directory non-writable. Acquire should return ErrLocked
-// when it cannot delete the stale lock.
-func TestAcquireRemoveFails(t *testing.T) {
-	tmp := t.TempDir()
-	dir := filepath.Join(tmp, "no_rm")
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		t.Fatalf("MkdirAll() error = %v", err)
+// TestAcquireRetriesWhenLockFileIsReplaced verifies that a competitor who
+// opened the lock file just before the previous holder removed it does not
+// end up holding a lock on a deleted file, which would let two instances run.
+//
+// This test covers the inode check and retry loop of Acquire in the lock
+// package.
+//
+// A hook removes the lock file right after the first flock succeeds; the
+// test asserts that Acquire retries, ends up holding the file that now
+// exists at the lock path, and that a second Acquire is refused.
+func TestAcquireRetriesWhenLockFileIsReplaced(t *testing.T) {
+	isolate(t)
+	calls := 0
+	afterFlock = func(path string) {
+		calls++
+		if calls == 1 {
+			_ = os.Remove(path)
+		}
 	}
-	t.Setenv("TMPDIR", dir)
+	t.Cleanup(func() { afterFlock = func(string) {} })
 
-	path := lockPath("https://example.invalid/res", "/tmp/out")
-	staleTs := time.Now().Add(-10 * time.Minute).Unix()
-	if err := os.WriteFile(path, []byte("pid=1\ntimestamp="+strconv.FormatInt(staleTs, 10)+"\n"), 0o600); err != nil {
-		t.Fatalf("WriteFile() error = %v", err)
+	l, err := Acquire("https://example.test/swap", "/out/swap")
+	if err != nil {
+		t.Fatalf("Acquire: %v", err)
 	}
-
-	// Make directory non-writable so os.Remove(path) will fail.
-	if err := os.Chmod(dir, 0o500); err != nil { //nolint:gosec // G302: test intentionally restricts directory perms to simulate remove failure
-		t.Fatalf("Chmod() error = %v", err)
+	defer func() { _ = l.Release() }()
+	if calls != 2 {
+		t.Fatalf("flock attempts = %d, want 2", calls)
 	}
-	// Restore permissions & cleanup afterwards.
-	defer func() {
-		_ = os.Chmod(dir, 0o700) //nolint:gosec // G302: restoring test temp directory permissions
-		_ = os.Remove(path)
-	}()
+	held, _ := l.file.Stat()
+	current, err := os.Stat(l.path)
+	if err != nil || !os.SameFile(held, current) {
+		t.Fatalf("lock does not guard the current lock file: %v", err)
+	}
+	if _, err := Acquire("https://example.test/swap", "/out/swap"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("second Acquire err = %v, want ErrLocked", err)
+	}
+}
 
-	if _, err := Acquire("https://example.invalid/res", "/tmp/out", time.Minute, time.Now); !errors.Is(err, ErrLocked) {
-		t.Fatalf("Acquire() error = %v, want ErrLocked", err)
+// TestAcquireGivesUpAfterRepeatedReplacement verifies that Acquire does not
+// loop forever if the lock file keeps disappearing.
+//
+// This test covers the retry bound of Acquire in the lock package.
+//
+// A hook removes the lock file after every flock; the test asserts that
+// Acquire stops with ErrLocked.
+func TestAcquireGivesUpAfterRepeatedReplacement(t *testing.T) {
+	isolate(t)
+	afterFlock = func(path string) { _ = os.Remove(path) }
+	t.Cleanup(func() { afterFlock = func(string) {} })
+	if _, err := Acquire("https://example.test/flap", "/out/flap"); !errors.Is(err, ErrLocked) {
+		t.Fatalf("Acquire err = %v, want ErrLocked", err)
 	}
 }

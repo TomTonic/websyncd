@@ -27,7 +27,6 @@ type Config struct {
 	OutputPath               string
 	PollInterval             time.Duration
 	HTTPTimeout              time.Duration
-	LockTTL                  time.Duration
 	WebhookAddr              string
 	ResourceEventURL         string
 	EnableHTTP3              bool
@@ -38,6 +37,9 @@ type Config struct {
 	OutputFileMode           os.FileMode
 	OutputFileUID            int
 	OutputFileGID            int
+	// Warnings lists non-fatal configuration problems, such as deprecated
+	// variables, that the daemon should log at startup.
+	Warnings []string
 }
 
 // LoadFromEnv constructs a Config by reading well-known environment variables.
@@ -118,8 +120,9 @@ func loadOptional(cfg *Config) []error {
 	}
 	cfg.HTTPTimeout, err = envDuration("HTTP_TIMEOUT", 30*time.Second)
 	add(err)
-	cfg.LockTTL, err = envDuration("LOCK_TTL", 5*time.Minute)
-	add(err)
+	if os.Getenv("LOCK_TTL") != "" {
+		cfg.Warnings = append(cfg.Warnings, "LOCK_TTL is deprecated and ignored: the instance lock is released by the operating system as soon as the holding process exits")
+	}
 	cfg.DownloadProgressInterval, err = envDuration("DOWNLOAD_PROGRESS_INTERVAL", 5*time.Second)
 	add(err)
 	cfg.EnableHTTP3, err = envBool("ENABLE_HTTP3", true)
