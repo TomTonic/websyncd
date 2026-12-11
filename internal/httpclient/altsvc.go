@@ -1,11 +1,16 @@
 package httpclient
 
 import (
+	"context"
+	"crypto/tls"
+	"net"
 	"net/http"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/quic-go/quic-go"
 )
 
 const (
@@ -29,7 +34,8 @@ type h3Entry struct {
 	// cooldownUntil is non-zero when a recent H3 attempt failed; no H3 retries
 	// are made until this instant passes.
 	cooldownUntil time.Time
-	// altPort is the advertised QUIC port string (e.g. "443").
+	// altPort is the advertised UDP port string (e.g. "443"). HTTP/3
+	// connections for the origin are dialed to this port on the origin host.
 	altPort string
 }
 
@@ -61,23 +67,28 @@ func originKey(req *http.Request) string {
 	return req.URL.Scheme + "://" + host
 }
 
-// usable reports whether the origin has a valid, non-cooled-down H3 cache entry.
-func (c *altSvcCache) usable(origin string) bool {
+// usable reports whether the origin has a valid, non-cooled-down H3 cache
+// entry and, if so, the advertised UDP port to dial.
+func (c *altSvcCache) usable(origin string) (string, bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	e, ok := c.entries[origin]
 	if !ok {
-		return false
+		return "", false
 	}
 	now := c.now()
 	if now.After(e.expiresAt) {
 		delete(c.entries, origin)
-		return false
+		return "", false
 	}
 	if !e.cooldownUntil.IsZero() && now.Before(e.cooldownUntil) {
-		return false
+		return "", false
 	}
-	return true
+	if e.altPort == "" {
+		// Cooldown placeholder without an advertisement.
+		return "", false
+	}
+	return e.altPort, true
 }
 
 // store saves an H3 advertisement for the origin.
@@ -117,9 +128,14 @@ func (c *altSvcCache) setCooldown(origin string) {
 	}
 }
 
-// parseAltSvc extracts all "h3=":PORT"" tokens from an Alt-Svc header value
-// and returns (port, maxAge, ok). The header may contain multiple
-// comma-separated directives. Only the first h3 token is returned.
+// parseAltSvc extracts the first usable h3 alternative from an Alt-Svc header
+// value and returns (port, maxAge, ok). The header may contain multiple
+// comma-separated directives.
+//
+// Only alternatives on the same host (h3=":PORT") are supported; the port may
+// differ from the origin's TCP port. Alternatives naming a different host
+// (h3="alt.example.com:443") are skipped, because connecting to another host
+// would need extra certificate and authority handling for little benefit.
 func parseAltSvc(headerVal string) (string, time.Duration, bool) {
 	defaultMaxAge := altSvcDefaultMaxAge
 	for directive := range splitDirectives(headerVal) {
@@ -135,6 +151,9 @@ func parseAltSvc(headerVal string) (string, time.Duration, bool) {
 		// proto looks like: h3=":PORT"
 		portPart := strings.TrimPrefix(proto, `h3="`)
 		portPart = strings.TrimSuffix(portPart, `"`)
+		if !strings.HasPrefix(portPart, ":") {
+			continue // alternative on a different host: not supported
+		}
 		portPart = strings.TrimPrefix(portPart, ":")
 		if portPart == "" {
 			continue
@@ -183,6 +202,37 @@ func splitDirectives(s string) func(func(string) bool) {
 	}
 }
 
+// altPortKey carries the advertised UDP port from altSvcTransport to dialH3.
+type altPortKey struct{}
+
+func withAltPort(ctx context.Context, port string) context.Context {
+	return context.WithValue(ctx, altPortKey{}, port)
+}
+
+// altAddr returns addr ("host:port" of the origin) with the port replaced by
+// the advertised alternative port stored in ctx, if any. The host, and
+// therefore the TLS server name and certificate check, stay unchanged.
+func altAddr(ctx context.Context, addr string) string {
+	port, _ := ctx.Value(altPortKey{}).(string)
+	if port == "" {
+		return addr
+	}
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return addr
+	}
+	return net.JoinHostPort(host, port)
+}
+
+// dialH3 is the http3.Transport dial function. http3 dials the origin's
+// host:port and keys its connection pool by it; dialH3 redirects the UDP
+// dial to the port the origin advertised via Alt-Svc (for example h3=":8443"
+// on an origin served over TCP 443). http3 passes the request context
+// (without cancellation) to the dial, so the port arrives via altPortKey.
+func dialH3(ctx context.Context, addr string, tlsCfg *tls.Config, cfg *quic.Config) (*quic.Conn, error) {
+	return quic.DialAddrEarly(ctx, altAddr(ctx, addr), tlsCfg, cfg)
+}
+
 // h3RoundTripper is the minimal interface required for HTTP/3 requests.
 // *http3.Transport satisfies this interface.
 type h3RoundTripper interface {
@@ -221,8 +271,8 @@ type altSvcTransport struct {
 func (t *altSvcTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	origin := originKey(req)
 
-	if t.cache.usable(origin) {
-		resp, err := t.h3.RoundTrip(req)
+	if altPort, ok := t.cache.usable(origin); ok {
+		resp, err := t.h3.RoundTrip(req.WithContext(withAltPort(req.Context(), altPort)))
 		if err == nil {
 			return resp, nil
 		}

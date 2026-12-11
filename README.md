@@ -175,7 +175,8 @@ HTTP/3 is enabled by default. The mechanism is based on the server-advertised `A
 
 1. The first request to an origin always goes over TCP (HTTP/1.1 or HTTP/2).
 2. If the response includes an `Alt-Svc` header with an `h3` token (e.g. `h3=":443"; ma=86400`), the origin is promoted in an in-memory cache. The `ma` (max-age) parameter controls how long the entry is valid; if absent a default TTL of 24 hours is used.
-3. All subsequent requests to that origin use HTTP/3 (QUIC) directly.
+3. All subsequent requests to that origin use HTTP/3 (QUIC) directly, connecting to the advertised UDP port on the same host. The port may differ from the TCP port (for example `h3=":8443"` on a site served on TCP 443); the TLS server name and certificate check still use the original host.
+   Alternatives on a *different* host (e.g. `h3="alt.example.com:443"`) are ignored; such origins keep using TCP.
 4. If an HTTP/3 attempt fails, a 7-minute cooldown is recorded for that origin so that UDP-blocked networks are not flooded with failing QUIC attempts.
 
 Set `ENABLE_HTTP3=false` to disable the feature entirely and always use TCP.

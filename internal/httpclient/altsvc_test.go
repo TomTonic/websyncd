@@ -65,6 +65,8 @@ func TestParseAltSvc(t *testing.T) {
 		{"h3 invalid port", `h3=":notaport"`, false, "", 0},
 		{"h3 missing port", `h3=":"; ma=60`, false, "", 0},
 		{"h3 zero port", `h3=":0"; ma=60`, false, "", 0},
+		{"h3 on different host is skipped", `h3="alt.example.com:443"; ma=60`, false, "", 0},
+		{"h3 different host skipped in favour of same host", `h3="alt.example.com:443", h3=":8443"`, true, "8443", altSvcDefaultMaxAge},
 		{"empty header", ``, false, "", 0},
 		// Overflow guard: ma= values larger than altSvcMaxMaSecs must be clamped,
 		// not converted to a negative duration (time.Duration overflow).
@@ -105,17 +107,17 @@ func TestAltSvcCacheStoreAndUsable(t *testing.T) {
 	c := newCache(func() time.Time { return now })
 
 	const origin = "https://example.com:443"
-	if c.usable(origin) {
+	if _, ok := c.usable(origin); ok {
 		t.Fatal("usable before store, want false")
 	}
 
 	c.store(origin, "443", 10*time.Second)
-	if !c.usable(origin) {
+	if _, ok := c.usable(origin); !ok {
 		t.Fatal("not usable right after store, want true")
 	}
 
 	now = now.Add(11 * time.Second)
-	if c.usable(origin) {
+	if _, ok := c.usable(origin); ok {
 		t.Fatal("still usable after expiry, want false")
 	}
 }
@@ -136,12 +138,12 @@ func TestAltSvcCacheCooldown(t *testing.T) {
 	c.store(origin, "443", time.Hour)
 	c.setCooldown(origin)
 
-	if c.usable(origin) {
+	if _, ok := c.usable(origin); ok {
 		t.Fatal("usable during cooldown, want false")
 	}
 
 	now = now.Add(altSvcH3Cooldown + time.Second)
-	if !c.usable(origin) {
+	if _, ok := c.usable(origin); !ok {
 		t.Fatal("not usable after cooldown elapsed, want true")
 	}
 }
@@ -163,7 +165,7 @@ func TestAltSvcCacheCooldownWithoutEntry(t *testing.T) {
 	c.setCooldown(origin) // no prior entry
 	c.store(origin, "443", time.Hour)
 
-	if c.usable(origin) {
+	if _, ok := c.usable(origin); ok {
 		t.Fatal("usable during cooldown on fresh entry, want false")
 	}
 }
@@ -243,7 +245,7 @@ func TestAltSvcTransportFallsBackOnH3Failure(t *testing.T) {
 		t.Fatalf("tcp calls = %d, want 1", tcpCalls)
 	}
 	// Confirm cooldown prevents immediate H3 retry.
-	if cache.usable("https://example.com:443") {
+	if _, ok := cache.usable("https://example.com:443"); ok {
 		t.Fatal("cache still usable after H3 failure, want cooldown")
 	}
 }
