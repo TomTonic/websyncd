@@ -58,7 +58,7 @@ func TestHandleTriggerSuccess(t *testing.T) {
 	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{report: syncer.SyncReport{DownloadPerformed: true}}
 
-	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
+	got := handleTrigger(context.Background(), syncerMock, health, logger, "test").outcome
 	if got != syncSucceeded {
 		t.Fatalf("handleTrigger = %v, want syncSucceeded", got)
 	}
@@ -83,7 +83,7 @@ func TestHandleTriggerFailure(t *testing.T) {
 	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{err: errors.New("boom")}
 
-	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
+	got := handleTrigger(context.Background(), syncerMock, health, logger, "test").outcome
 	if got != syncFailed {
 		t.Fatalf("handleTrigger = %v, want syncFailed", got)
 	}
@@ -111,7 +111,7 @@ func TestHandleTriggerCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	if got := handleTrigger(ctx, syncerMock, health, logger, "test"); got != syncShutdown {
+	if got := handleTrigger(ctx, syncerMock, health, logger, "test").outcome; got != syncShutdown {
 		t.Fatalf("handleTrigger = %v, want syncShutdown", got)
 	}
 	s := health.snapshot(time.Now())
@@ -245,7 +245,7 @@ func TestHandleTriggerCancellationErrorWithoutShutdown(t *testing.T) {
 	health := newHealthState(time.Now(), 30*time.Second)
 	syncerMock := &mockReportSyncer{err: context.Canceled}
 
-	if got := handleTrigger(context.Background(), syncerMock, health, logger, "test"); got != syncFailed {
+	if got := handleTrigger(context.Background(), syncerMock, health, logger, "test").outcome; got != syncFailed {
 		t.Fatalf("handleTrigger = %v without shutdown, want syncFailed", got)
 	}
 	if s := health.snapshot(time.Now()); s.SyncFailure != 1 {

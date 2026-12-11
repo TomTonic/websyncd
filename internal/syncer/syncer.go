@@ -66,9 +66,6 @@ type Syncer struct {
 
 	etag         string
 	lastModified string
-	// lastCheckErr is the last failed output check, so CheckOutput logs a
-	// repeated diagnostic only once.
-	lastCheckErr string
 }
 
 // SyncReport describes what happened during a sync attempt.

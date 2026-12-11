@@ -171,6 +171,7 @@ func TestLoadFromEnvSuccess(t *testing.T) {
 	t.Setenv("ENABLE_HTTP3", "true")
 	t.Setenv("WEBHOOK_ADDR", "localhost:8080")
 	t.Setenv("WEBSYNCD_IN_CONTAINER", "1")
+	t.Setenv("LOG_LEVEL", "DEBUG")
 	cfg, err := LoadFromEnv()
 	if err != nil {
 		t.Fatalf("LoadFromEnv() error = %v", err)
@@ -183,6 +184,9 @@ func TestLoadFromEnvSuccess(t *testing.T) {
 	}
 	if cfg.WebhookAddr != "localhost:8080" {
 		t.Fatalf("WebhookAddr = %q, want %q", cfg.WebhookAddr, "localhost:8080")
+	}
+	if cfg.LogLevel != LogLevelDebug {
+		t.Fatalf("LogLevel = %q, want %q", cfg.LogLevel, LogLevelDebug)
 	}
 	if !cfg.InContainer {
 		t.Fatalf("InContainer = false, want true for WEBSYNCD_IN_CONTAINER=1")

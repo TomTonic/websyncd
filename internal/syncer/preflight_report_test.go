@@ -125,7 +125,7 @@ func TestDiagnoseDirectoryCreateNamesExistingParent(t *testing.T) {
 func TestOutputAccessErrorFormatting(t *testing.T) {
 	cause := &os.PathError{Op: "open", Path: "/data/.websyncd-check-1", Err: syscall.EACCES}
 	e := &OutputAccessError{Problem: "cannot create files in /data", Err: cause, Details: []string{"running as: uid=1", "see x"}}
-	if got, want := e.Error(), "output check failed: cannot create files in /data: permission denied"; got != want {
+	if got, want := e.Error(), "cannot create files in /data: permission denied"; got != want {
 		t.Fatalf("Error() = %q, want %q", got, want)
 	}
 	if e.Unwrap() != cause {
@@ -168,5 +168,31 @@ func TestDescribeOwnerAndNames(t *testing.T) {
 	}
 	if got := nearestExisting(filepath.Join(dir, "x", "y")); got != dir {
 		t.Fatalf("nearestExisting() = %q, want %q", got, dir)
+	}
+}
+
+// TestDiagnoseSuggestsChmodForOwnDirectory verifies that when websyncd owns
+// the output directory but lacks write permission, the advice is to add the
+// permission (chmod), not to change the owner it already has.
+//
+// This test covers the directory fix of the output diagnostic.
+//
+// It renders the advice for a directory owned by the test process, once as
+// a plain binary and once in a container.
+func TestDiagnoseSuggestsChmodForOwnDirectory(t *testing.T) {
+	dir := t.TempDir()
+	id := identity{uid: os.Geteuid(), gid: os.Getegid()}
+	for _, tc := range []struct {
+		container bool
+		want      string
+	}{
+		{false, ": chmod u+rwx " + dir},
+		{true, ": on the Docker host: chmod u+rwx <host path of " + dir + ">"},
+	} {
+		s := &Syncer{OutputPath: filepath.Join(dir, "out.txt"), InContainer: tc.container}
+		text := strings.Join(s.diagnose(problemDirWrite, dir, id), "\n")
+		if !strings.Contains(text, tc.want) {
+			t.Fatalf("advice lacks %q:\n%s", tc.want, text)
+		}
 	}
 }

@@ -121,7 +121,7 @@ func (s *Syncer) fixes(p accessProblem, path string, id identity) []string {
 			path = existing
 		}
 		return []string{
-			fmt.Sprintf("make %s writable for uid %d: %s", path, id.uid, s.chownCommand(owner, path)),
+			fmt.Sprintf("make %s writable for uid %d: %s", path, id.uid, s.grantWriteCommand(owner, path, id.uid)),
 			s.runAs("a user that can write to " + path),
 		}
 	case problemReadOnlyFS:
@@ -146,13 +146,39 @@ func (s *Syncer) fixes(p accessProblem, path string, id identity) []string {
 	}
 }
 
+// grantWriteCommand renders the command that makes directory path writable
+// for uid: chmod if uid already owns it (only the write bit is missing),
+// chown otherwise.
+func (s *Syncer) grantWriteCommand(owner, path string, uid int) string {
+	if info, err := os.Stat(path); err == nil {
+		if fileUID, _, idsErr := fileOwnerGroup(info); idsErr == nil && fileUID == uid {
+			return s.onHost("chmod u+rwx " + s.hostPath(path))
+		}
+	}
+	return s.chownCommand(owner, path)
+}
+
+// onHost prefixes cmd with "on the Docker host: " in a container.
+func (s *Syncer) onHost(cmd string) string {
+	if s.InContainer {
+		return "on the Docker host: " + cmd
+	}
+	return cmd
+}
+
+// hostPath names path for a command on the Docker host, where the mounted
+// directory has a different path.
+func (s *Syncer) hostPath(path string) string {
+	if s.InContainer {
+		return "<host path of " + path + ">"
+	}
+	return path
+}
+
 // chownCommand renders the chown command for path; in a container the
 // command must run on the Docker host against the host path of the mount.
 func (s *Syncer) chownCommand(owner, path string) string {
-	if s.InContainer {
-		return fmt.Sprintf("on the Docker host: chown %s <host path of %s>", owner, path)
-	}
-	return fmt.Sprintf("chown %s %s", owner, path)
+	return s.onHost(fmt.Sprintf("chown %s %s", owner, s.hostPath(path)))
 }
 
 // runAs suggests running websyncd as another user, with the container

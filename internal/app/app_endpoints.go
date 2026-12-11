@@ -16,21 +16,25 @@ import (
 // startup, so that bind errors abort the daemon instead of being logged from
 // a goroutine while the daemon keeps running without the endpoint.
 type endpoint struct {
-	name string
-	ln   net.Listener
-	srv  *http.Server
+	name string // the configuring variable, e.g. "WEBHOOK_ADDR"
+	// listening describes the endpoint once it serves, e.g. "Health probes
+	// listening on %s: ..."; %s is the bound address.
+	listening string
+	ln        net.Listener
+	srv       *http.Server
 }
 
 // bindEndpoint binds addr and prepares a server for h; nothing is served
 // until serve is called.
-func bindEndpoint(name, addr string, h http.Handler) (*endpoint, error) {
+func bindEndpoint(name, listening, addr string, h http.Handler) (*endpoint, error) {
 	ln, err := net.Listen("tcp", addr)
 	if err != nil {
 		return nil, fmt.Errorf("%s: cannot listen on %s: %w", name, addr, err)
 	}
 	return &endpoint{
-		name: name,
-		ln:   ln,
+		name:      name,
+		listening: listening,
+		ln:        ln,
 		srv: &http.Server{
 			Handler:           h,
 			ReadHeaderTimeout: 5 * time.Second,
@@ -42,21 +46,22 @@ func bindEndpoint(name, addr string, h http.Handler) (*endpoint, error) {
 
 // bindEndpoints binds the webhook and heartbeat endpoints that cfg enables.
 // If one fails, the ones already bound are closed again.
-func bindEndpoints(cfg *config.Config, trigger func(string), health *healthState, logger *log.Logger) ([]*endpoint, error) {
+// The webhook logs each received request to debug.
+func bindEndpoints(cfg *config.Config, trigger func(string), health *healthState, debug *log.Logger) ([]*endpoint, error) {
 	type spec struct {
-		name, addr string
-		handler    http.Handler
+		name, listening, addr string
+		handler               http.Handler
 	}
 	specs := []spec{
-		{"webhook server", cfg.WebhookAddr, webhookHandler(trigger, logger)},
-		{"heartbeat endpoint", cfg.HeartbeatAddr, heartbeatHandler(health)},
+		{"WEBHOOK_ADDR", "Webhook listening on %s: POST / requests a check.", cfg.WebhookAddr, webhookHandler(trigger, debug)},
+		{"HEARTBEAT_ADDR", "Health probes listening on %s: GET /healthz (liveness), GET /readyz (readiness).", cfg.HeartbeatAddr, heartbeatHandler(health)},
 	}
 	var bound []*endpoint
 	for _, sp := range specs {
 		if sp.addr == "" {
 			continue
 		}
-		ep, err := bindEndpoint(sp.name, sp.addr, sp.handler)
+		ep, err := bindEndpoint(sp.name, sp.listening, sp.addr, sp.handler)
 		if err != nil {
 			for _, b := range bound {
 				_ = b.ln.Close()
@@ -77,9 +82,9 @@ func (e *endpoint) serve(ctx context.Context, logger *log.Logger) {
 		defer cancel()
 		_ = e.srv.Shutdown(shutdownCtx)
 	}()
-	logger.Printf("%s listening on %s", e.name, e.ln.Addr())
+	logger.Printf(e.listening, e.ln.Addr())
 	if err := e.srv.Serve(e.ln); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		logger.Printf("%s error: %v", e.name, err)
+		logger.Printf("Server for %s stopped with an error: %v.", e.name, err)
 	}
 }
 

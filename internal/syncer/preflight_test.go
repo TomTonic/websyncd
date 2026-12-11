@@ -137,50 +137,7 @@ func TestCheckOutput(t *testing.T) {
 			if !errors.As(err, &accessErr) || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("CheckOutput() error = %v, want *OutputAccessError containing %q", err, tc.want)
 			}
-			if !strings.HasPrefix(err.Error(), "output check failed: ") {
-				t.Fatalf("summary %q lacks the common prefix", err.Error())
-			}
 		})
-	}
-}
-
-// TestCheckOutputLogsDiagnosticOnce verifies that the permission diagnostic
-// appears in the log once per distinct problem, so retries after a failed
-// sync do not flood the log with the same advice.
-//
-// This test covers the logging of CheckOutput in the syncer package.
-//
-// It fails the check twice (one diagnostic), repairs the directory (no
-// output), and breaks it again (a new diagnostic).
-func TestCheckOutputLogsDiagnosticOnce(t *testing.T) {
-	skipIfRoot(t)
-	dir := filepath.Join(t.TempDir(), "out")
-	mustReadOnlyDir(t, dir)
-	var reports int
-	s := &Syncer{OutputPath: filepath.Join(dir, "out.txt"), Logf: func(format string, args ...any) {
-		if strings.HasPrefix(format, "%s") && len(args) == 1 && strings.HasPrefix(args[0].(string), "output check failed") {
-			reports++
-		}
-	}}
-
-	steps := []struct {
-		mode    os.FileMode
-		wantErr bool
-		reports int
-	}{
-		{0o555, true, 1},
-		{0o555, true, 1},
-		{0o755, false, 1},
-		{0o555, true, 2},
-	}
-	for i, step := range steps {
-		if err := os.Chmod(dir, step.mode); err != nil { //nolint:gosec // G302: test directory mode
-			t.Fatal(err)
-		}
-		err := s.CheckOutput()
-		if (err != nil) != step.wantErr || reports != step.reports {
-			t.Fatalf("step %d: err = %v, reports = %d; want error %t, reports %d", i, err, reports, step.wantErr, step.reports)
-		}
 	}
 }
 

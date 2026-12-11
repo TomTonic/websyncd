@@ -50,6 +50,21 @@ func envBool(name string, fallback bool) (bool, error) {
 	return b, nil
 }
 
+// envChoice reads name as one of choices, case-insensitively, and returns
+// the matching choice. Unset or empty yields fallback.
+func envChoice(name, fallback string, choices ...string) (string, error) {
+	v := strings.TrimSpace(os.Getenv(name))
+	if v == "" {
+		return fallback, nil
+	}
+	for _, c := range choices {
+		if strings.EqualFold(v, c) {
+			return c, nil
+		}
+	}
+	return "", fmt.Errorf("%s: invalid value %q: use %s", name, v, strings.Join(choices, " or "))
+}
+
 // envSize parses name with parseSize. Unset or empty yields fallback.
 func envSize(name string, fallback int64) (int64, error) {
 	v := strings.TrimSpace(os.Getenv(name))

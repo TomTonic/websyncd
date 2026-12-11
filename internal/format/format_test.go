@@ -113,3 +113,37 @@ func TestAge(t *testing.T) {
 		})
 	}
 }
+
+// TestDuration verifies that elapsed times and delays in log lines are
+// short and readable, with a precision that fits their size.
+//
+// This test covers Duration in the format package, used by the daemon's
+// one-line sync summaries.
+//
+// It checks each magnitude band, the dropping of zero units and rounding at
+// band boundaries.
+func TestDuration(t *testing.T) {
+	cases := []struct {
+		in   time.Duration
+		want string
+	}{
+		{-time.Second, "<1ms"},
+		{0, "<1ms"},
+		{87 * time.Millisecond, "87ms"},
+		{999 * time.Millisecond, "999ms"},
+		{time.Second, "1s"},
+		{7591 * time.Millisecond, "7.6s"},
+		{59 * time.Second, "59s"},
+		{150 * time.Second, "2m30s"},
+		{5 * time.Minute, "5m"},
+		{3 * time.Hour, "3h"},
+		{150 * time.Minute, "2h30m"},
+		{3*time.Hour + 29*time.Second, "3h"},
+		{59*time.Minute + 59*time.Second + 600*time.Millisecond, "60m"},
+	}
+	for _, tc := range cases {
+		if got := Duration(tc.in); got != tc.want {
+			t.Errorf("Duration(%v) = %q, want %q", tc.in, got, tc.want)
+		}
+	}
+}

@@ -76,3 +76,42 @@ func Age(at, now time.Time) string {
 	}
 	return age.Truncate(time.Second).String()
 }
+
+// Duration renders d compactly for people reading a log: "<1ms", "87ms",
+// "7.6s", "2m30s", "3h" or "2h30m".
+//
+// d is a non-negative duration; negative values are treated as zero.
+// Precision follows the magnitude: milliseconds below one second, a tenth
+// of a second below one minute, whole seconds below one hour and whole
+// minutes above, with zero trailing units dropped ("3h", not "3h0m0s").
+//
+// Use Duration for elapsed times and delays in user-facing log lines; use
+// Age for "time since" values in probe responses.
+func Duration(d time.Duration) string {
+	switch {
+	case d < time.Millisecond:
+		return "<1ms"
+	case d < time.Second:
+		return fmt.Sprintf("%dms", d.Milliseconds())
+	case d < time.Minute:
+		s := fmt.Sprintf("%.1f", d.Seconds())
+		if len(s) > 2 && s[len(s)-2:] == ".0" {
+			s = s[:len(s)-2]
+		}
+		return s + "s"
+	case d < time.Hour:
+		d = d.Round(time.Second)
+		return joinUnits(int64(d/time.Minute), "m", int64(d%time.Minute/time.Second), "s")
+	default:
+		d = d.Round(time.Minute)
+		return joinUnits(int64(d/time.Hour), "h", int64(d%time.Hour/time.Minute), "m")
+	}
+}
+
+// joinUnits renders "<major><unit1><minor><unit2>", dropping a zero minor.
+func joinUnits(major int64, unit1 string, minor int64, unit2 string) string {
+	if minor == 0 {
+		return fmt.Sprintf("%d%s", major, unit1)
+	}
+	return fmt.Sprintf("%d%s%d%s", major, unit1, minor, unit2)
+}
