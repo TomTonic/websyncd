@@ -22,21 +22,24 @@ const minPollInterval = 5 * time.Second
 // Config holds the runtime configuration for websyncd, populated from environment
 // variables via LoadFromEnv. All fields are read-only after construction; do not
 // mutate a Config that has been passed to app.Run.
+//
+// Each field corresponds to the environment variable named in its comment;
+// the README documents semantics and defaults.
 type Config struct {
-	ResourceURL              string
-	OutputPath               string
-	PollInterval             time.Duration
-	HTTPTimeout              time.Duration
-	WebhookAddr              string
-	ResourceEventURL         string
-	EnableHTTP3              bool
-	HeartbeatAddr            string
-	DownloadProgressInterval time.Duration
-	MaxDownloadBytes         int64
-	OutputFileAttributesSet  bool
-	OutputFileMode           os.FileMode
-	OutputFileUID            int
-	OutputFileGID            int
+	ResourceURL              string        // RESOURCE_URL
+	OutputPath               string        // OUTPUT_PATH
+	PollInterval             time.Duration // POLL_INTERVAL
+	HTTPTimeout              time.Duration // HTTP_TIMEOUT
+	WebhookAddr              string        // WEBHOOK_ADDR; empty disables the webhook
+	ResourceEventURL         string        // RESOURCE_EVENT_URL; empty disables SSE
+	EnableHTTP3              bool          // ENABLE_HTTP3
+	HeartbeatAddr            string        // HEARTBEAT_ADDR; empty disables the probes
+	DownloadProgressInterval time.Duration // DOWNLOAD_PROGRESS_INTERVAL
+	MaxDownloadBytes         int64         // MAX_DOWNLOAD_BYTES; 0 means no limit
+	OutputFileAttributesSet  bool          // OUTPUT_FILE_ATTRIBUTES was set
+	OutputFileMode           os.FileMode   // mode from OUTPUT_FILE_ATTRIBUTES, default 0644
+	OutputFileUID            int           // uid from OUTPUT_FILE_ATTRIBUTES
+	OutputFileGID            int           // gid from OUTPUT_FILE_ATTRIBUTES
 	// Warnings lists non-fatal configuration problems, such as deprecated
 	// variables, that the daemon should log at startup.
 	Warnings []string

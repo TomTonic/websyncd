@@ -32,12 +32,23 @@ type HTTPDoer interface {
 // A single Syncer instance should be reused across calls so that it can
 // accumulate cache validators between syncs.
 type Syncer struct {
-	Client                  HTTPDoer
-	Resource                string
-	OutputPath              string
-	Logf                    func(format string, args ...any)
-	ProgressLogInterval     time.Duration
-	MaxDownloadBytes        int64
+	// Client performs the HTTP requests; required.
+	Client HTTPDoer
+	// Resource is the URL to sync (RESOURCE_URL).
+	Resource string
+	// OutputPath is the local file to keep in sync (OUTPUT_PATH).
+	OutputPath string
+	// Logf receives diagnostic log lines; nil disables logging.
+	Logf func(format string, args ...any)
+	// ProgressLogInterval is the interval of download progress log lines
+	// (DOWNLOAD_PROGRESS_INTERVAL); <= 0 means 5s.
+	ProgressLogInterval time.Duration
+	// MaxDownloadBytes limits the body size (MAX_DOWNLOAD_BYTES); 0 means no
+	// limit.
+	MaxDownloadBytes int64
+	// OutputFileAttributesSet reports whether OUTPUT_FILE_ATTRIBUTES was
+	// given; only then are OutputFileMode, OutputFileUID and OutputFileGID
+	// applied to the file and to created parent directories.
 	OutputFileAttributesSet bool
 	OutputFileMode          os.FileMode
 	OutputFileUID           int
@@ -82,22 +93,46 @@ type SyncReport struct {
 // ctx controls the request lifetime; cancellation aborts in-flight HTTP calls
 // and any partial write, leaving the existing OutputPath intact.
 //
-// On the first call, Sync issues a HEAD request to obtain cache validators, then
-// a GET to retrieve the body. Subsequent calls send conditional headers
-// (If-None-Match, If-Modified-Since) so that an unchanged resource results in a
-// single round-trip with no file I/O.
+// Every call starts with a HEAD request. After a successful download the
+// Syncer remembers the ETag and Last-Modified validators, and later HEAD
+// requests carry them as If-None-Match / If-Modified-Since. If the HEAD
+// response is 304 Not Modified or its validators match the remembered ones,
+// the sync ends after this single HEAD round-trip without any file I/O.
+// Otherwise (changed resource, unknown validators, or HEAD not supported or
+// failing) an unconditional GET downloads the body. The GET is never
+// conditional, so a resource whose HEAD looks changed is always fetched
+// completely; an identical download does not replace the local file.
+//
+// Validators are kept in memory only: after a restart the first sync always
+// downloads (but does not replace an identical file).
 //
 // Returns nil on success (including when the resource is unchanged). Returns an
-// error if the HTTP request fails, the server returns a non-2xx status, or the
-// atomic write fails.
+// error if the HTTP request fails, the server returns a non-2xx status for
+// GET, or the atomic write fails. Use SyncWithReport to learn what happened.
 func (s *Syncer) Sync(ctx context.Context) error {
 	_, err := s.SyncWithReport(ctx)
 	return err
 }
 
-// SyncWithReport executes a sync and returns a detailed SyncReport describing
-// the decisions taken (download vs skip, replace vs skip), transfer metrics,
-// and file-version deltas useful for logs and observability.
+// SyncWithReport performs one sync exactly like Sync and additionally
+// returns a SyncReport describing the decisions taken.
+//
+// ctx controls the HTTP requests and the body transfer; cancelling it aborts
+// the sync and removes the temporary file, leaving OutputPath untouched.
+//
+// The report explains why a download ran or was skipped (DownloadDecision,
+// DownloadSkipReason), whether and why the local file was replaced
+// (LocalReplacePerformed, LocalReplaceSkipReason), the protocol used,
+// transfer metrics, and size and freshness deltas against the previous
+// file. It is filled as far as the sync got, so it is meaningful for logging
+// even when an error is returned (for example the bytes transferred before a
+// download failed).
+//
+// Returns the report and nil on success, or the partial report and an error.
+//
+// The app package calls SyncWithReport for every trigger and logs the report
+// via logSyncReport; Sync is the convenience form for callers that need no
+// details.
 func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 	report := SyncReport{PreviousFileSize: -1, NewFileSize: -1}
 	var previousModTime time.Time
