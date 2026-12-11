@@ -100,7 +100,9 @@ The published `ghcr.io/tomtonic/websyncd:latest` image is multi-arch (linux/amd6
 | `LOCK_TTL`           | no       | `5m`     | How long before a lock from a previous (crashed) instance is considered stale. |
 | `ENABLE_HTTP3`       | no       | `true`   | Set to `false` to disable HTTP/3 Auto-Upgrade entirely (useful when QUIC is blocked or causes problems). When `true` (default), the first request to an origin uses TCP; if the server's `Alt-Svc` response header advertises `h3`, subsequent requests use HTTP/3 (QUIC) automatically. A per-origin cooldown of ~7 minutes prevents repeated QUIC retries after a failure. |
 | `DOWNLOAD_PROGRESS_INTERVAL` | no | `5s` | How often to emit progress log messages during long-running downloads (Go duration string, e.g. `5s`, `1m`, `500ms`). |
-| `MAX_DOWNLOAD_BYTES` | no       | `0`      | Maximum allowed size for a downloaded response body in bytes (non-negative integer). Use a value >0 to protect against runaway responses; `0` means no limit. |
+| `MAX_DOWNLOAD_BYTES` | no       | `0`      | Maximum allowed size for a downloaded response body. A non-negative integer with an optional unit: `B`, decimal `KB`/`MB`/`GB`/`TB` (powers of 1000) or binary `KiB`/`MiB`/`GiB`/`TiB` (powers of 1024), case-insensitive, e.g. `10MiB` or `500 MB`. Use a value >0 to protect against runaway responses; `0` means no limit. |
+
+Unset or empty optional variables use their defaults. A variable that is set to an invalid value (for example `POLL_INTERVAL=30` without unit, `HTTP_TIMEOUT=0s`, `ENABLE_HTTP3=flase` or `MAX_DOWNLOAD_BYTES=10XB`) is a startup error that names the variable; websyncd exits instead of silently using a default. Durations must be positive Go duration strings such as `30s`, `5m` or `1h`; booleans accept `true`/`false` (also `1`/`0`).
 
 ### Semantics and Status Codes of HTTP Probing Endpoints
 
