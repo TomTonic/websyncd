@@ -3,6 +3,7 @@
 package httpclient
 
 import (
+	"crypto/tls"
 	"net"
 	"net/http"
 	"time"
@@ -59,11 +60,21 @@ type CloseFunc func() error
 //	client, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
 //	defer closeClient()
 func New(timeout time.Duration, enableHTTP3 bool) (Doer, CloseFunc) {
-	var transport http.RoundTripper = newTCPTransport(timeout)
+	return newClient(timeout, enableHTTP3, nil)
+}
+
+// newClient builds the client for New; tlsConfig (nil for system roots)
+// exists so tests can trust the certificates of local test servers.
+func newClient(timeout time.Duration, enableHTTP3 bool, tlsConfig *tls.Config) (*http.Client, CloseFunc) {
+	tcp := newTCPTransport(timeout)
+	if tlsConfig != nil {
+		tcp.TLSClientConfig = tlsConfig.Clone()
+	}
+	var transport http.RoundTripper = tcp
 	closeFn := func() error { return nil }
 
 	if enableHTTP3 {
-		h3Transport := &http3.Transport{QUICConfig: newQUICConfig(timeout)}
+		h3Transport := &http3.Transport{QUICConfig: newQUICConfig(timeout), TLSClientConfig: tlsConfig, Dial: dialH3}
 		transport = &altSvcTransport{
 			tcp:   transport,
 			h3:    h3Transport,
