@@ -1,18 +1,17 @@
+# Two updaters writing into a shared named volume. The image runs as UID/GID
+# 65532 and owns /data, so Docker initializes the volume with that owner and
+# no manual chown is needed. Read the files with, for example:
+#   docker compose cp adguard-filter-updater:/data/adguard-filter.txt .
+# or mount the "data" volume into the service that consumes them.
+# The image has a built-in HEALTHCHECK on HEARTBEAT_ADDR (default :8081).
 services:
   adguard-filter-updater:
     image: ghcr.io/tomtonic/websyncd:latest
     environment:
       RESOURCE_URL: https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt
       OUTPUT_PATH: /data/adguard-filter.txt
-      HEARTBEAT_ADDR: :8081
     volumes:
-      - ./data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fS http://127.0.0.1:8081/healthz >/dev/null 2>&1 || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      - data:/data
     restart: unless-stopped
 
   stevenblack-hosts-updater:
@@ -20,13 +19,9 @@ services:
     environment:
       RESOURCE_URL: https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts
       OUTPUT_PATH: /data/stevenblack-hosts.txt
-      HEARTBEAT_ADDR: :8081
     volumes:
-      - ./data:/data
-    healthcheck:
-      test: ["CMD-SHELL", "curl -fS http://127.0.0.1:8081/healthz >/dev/null 2>&1 || exit 1"]
-      interval: 30s
-      timeout: 5s
-      retries: 3
-      start_period: 10s
+      - data:/data
     restart: unless-stopped
+
+volumes:
+  data:

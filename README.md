@@ -48,35 +48,54 @@ Pull the published image from GHCR:
 docker pull ghcr.io/tomtonic/websyncd:latest
 ```
 
-Run a single sync service:
+The image runs as the unprivileged user `65532:65532`, contains no shell tools beyond Alpine's base, and has a built-in `HEALTHCHECK` (`websyncd healthcheck`, see below). It sets `HEARTBEAT_ADDR=:8081` inside the container so the health check works out of the box; set `HEARTBEAT_ADDR=` (empty) to disable the probe endpoints, the health check then always passes.
+
+Run a single sync service with a named volume (Docker initializes it with the image's `/data` owner, so no chown is needed):
 
 ```sh
 docker run --rm \
   -e RESOURCE_URL=https://example.com/data.json \
   -e OUTPUT_PATH=/data/data.json \
-  -e MAX_DOWNLOAD_BYTES=10485760 \
-  -e HEARTBEAT_ADDR=:8081 \
+  -e MAX_DOWNLOAD_BYTES=10MiB \
+  -v websyncd-data:/data \
+  ghcr.io/tomtonic/websyncd:latest
+```
+
+With a **bind mount**, the host directory must be writable for UID 65532, or the container must run as the directory owner:
+
+```sh
+mkdir -p data
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e RESOURCE_URL=https://example.com/data.json \
+  -e OUTPUT_PATH=/data/data.json \
   -v "$(pwd)/data:/data" \
   ghcr.io/tomtonic/websyncd:latest
 ```
 
-Optional: add a Docker healthcheck against the heartbeat endpoint:
+**`OUTPUT_FILE_ATTRIBUTES` and non-root:** setting a different owner/group requires `chown`, which an unprivileged user cannot do; the sync then fails with `operation not permitted`. Run the container as root (`--user 0:0`) when you need `OUTPUT_FILE_ATTRIBUTES` with a foreign UID/GID. Setting only the mode, with the container's own UID/GID, works without root.
+
+### Health check command
 
 ```sh
---health-cmd='curl -fS http://127.0.0.1:8081/healthz >/dev/null 2>&1 || exit 1' \
---health-interval=30s --health-timeout=5s --health-retries=3
+websyncd healthcheck          # checks /healthz on HEARTBEAT_ADDR
+websyncd healthcheck readyz   # checks /readyz instead
 ```
 
-An example `docker-compose.yaml` is included that runs two services writing into the same local `./data` directory:
+The command reads `HEARTBEAT_ADDR` (wildcard hosts such as `:8081` or `0.0.0.0:8081` are queried via loopback), prints the probe response, and exits `0` if the probe returns `200 OK`, `1` otherwise. With an empty `HEARTBEAT_ADDR` it prints a note and exits `0`. This is what the image's `HEALTHCHECK` runs; for Kubernetes, prefer HTTP probes on the same endpoints.
 
-- `adguard-filter-updater` downloads `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt` into `./data/adguard-filter.txt` and keeps it in sync with the online version.
-- `stevenblack-hosts-updater` downloads `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` into `./data/stevenblack-hosts.txt` and keeps it in sync with the online version.
+An example `docker-compose.yaml` is included that runs two services writing into the same named volume `data`:
+
+- `adguard-filter-updater` downloads `https://adguardteam.github.io/AdGuardSDNSFilter/Filters/filter.txt` into `/data/adguard-filter.txt` and keeps it in sync with the online version.
+- `stevenblack-hosts-updater` downloads `https://raw.githubusercontent.com/StevenBlack/hosts/master/hosts` into `/data/stevenblack-hosts.txt` and keeps it in sync with the online version.
 
 Start both services:
 
 ```sh
 docker compose up -d
+docker compose cp adguard-filter-updater:/data/adguard-filter.txt .
 ```
+
+Mount the same volume into the containers that consume the files.
 
 ## CI and Release Workflows
 
