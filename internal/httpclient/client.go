@@ -3,10 +3,22 @@
 package httpclient
 
 import (
+	"net"
 	"net/http"
 	"time"
 
+	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
+)
+
+const (
+	// quicHandshakeTimeout caps the QUIC handshake; quic-go's default is 5s.
+	quicHandshakeTimeout = 5 * time.Second
+	// quicMaxIdleTimeout closes a QUIC connection after this long without
+	// any packet from the peer; keep-alives prevent this on healthy links.
+	quicMaxIdleTimeout = 60 * time.Second
+	// quicKeepAlivePeriod keeps idle QUIC connections (event streams) open.
+	quicKeepAlivePeriod = 15 * time.Second
 )
 
 // Doer is the minimal HTTP client interface required by websyncd.
@@ -23,41 +35,74 @@ type CloseFunc func() error
 
 // New constructs an HTTP client suitable for the given configuration.
 //
-// timeout is applied to every individual request. enableHTTP3, when true
-// (the default), wraps the standard transport with an Alt-Svc-aware
-// RoundTripper: the first request to an origin uses TCP; if the response
-// carries an Alt-Svc header advertising h3 the origin is promoted to HTTP/3
-// for subsequent requests. A per-origin cooldown prevents repeated QUIC
-// attempts when UDP is blocked.
+// timeout is HTTP_TIMEOUT. It is not a cap on the total request duration:
+// it bounds connection setup (TCP dial, TLS and QUIC handshakes), the wait
+// for the response headers, and, for the response body, the time without
+// any incoming data (stall timeout). A download or event stream that keeps
+// receiving data may therefore run much longer than timeout. Requests whose
+// context was marked with WithStreaming have no body stall timeout at all.
+// A timeout produces an error wrapping ErrTimeout. A non-positive timeout
+// disables these limits.
 //
-// When enableHTTP3 is false a plain *http.Client is returned without any
-// HTTP/3 capability.
+// enableHTTP3, when true (the default), wraps the TCP transport with an
+// Alt-Svc-aware RoundTripper: the first request to an origin uses TCP; if the
+// response carries an Alt-Svc header advertising h3 the origin is promoted to
+// HTTP/3 for subsequent requests. A per-origin cooldown prevents repeated
+// QUIC attempts when UDP is blocked.
 //
-// Returns a Doer for making requests and a CloseFunc that must be called on
-// shutdown to release transport resources. The CloseFunc is safe to call
-// multiple times.
+// Returns a Doer (always an *http.Client) for making requests and a
+// CloseFunc that must be called on shutdown to release transport resources.
+// The CloseFunc is safe to call multiple times.
 //
 // Typical usage:
 //
 //	client, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
 //	defer closeClient()
 func New(timeout time.Duration, enableHTTP3 bool) (Doer, CloseFunc) {
-	tcpTransport := http.DefaultTransport
-	tcpClient := &http.Client{Timeout: timeout}
+	var transport http.RoundTripper = newTCPTransport(timeout)
+	closeFn := func() error { return nil }
 
-	if !enableHTTP3 {
-		return tcpClient, func() error { return nil }
+	if enableHTTP3 {
+		h3Transport := &http3.Transport{QUICConfig: newQUICConfig(timeout)}
+		transport = &altSvcTransport{
+			tcp:   transport,
+			h3:    h3Transport,
+			cache: newAltSvcCache(),
+		}
+		closeFn = h3Transport.Close
 	}
 
-	h3Transport := &http3.Transport{}
-	transport := &altSvcTransport{
-		tcp:   tcpTransport,
-		h3:    h3Transport,
-		cache: newAltSvcCache(),
-	}
 	client := &http.Client{
-		Timeout:   timeout,
-		Transport: transport,
+		Transport: &timeoutTransport{next: transport, timeout: timeout},
 	}
-	return client, h3Transport.Close
+	return client, closeFn
+}
+
+// newTCPTransport clones the default transport (proxy support, HTTP/2,
+// connection pooling) and bounds connection setup and the header phase by
+// timeout.
+func newTCPTransport(timeout time.Duration) *http.Transport {
+	t := http.DefaultTransport.(*http.Transport).Clone() //nolint:forcetypeassert // DefaultTransport is always *http.Transport
+	if timeout > 0 {
+		dialer := &net.Dialer{Timeout: timeout, KeepAlive: 30 * time.Second}
+		t.DialContext = dialer.DialContext
+		t.TLSHandshakeTimeout = timeout
+		t.ResponseHeaderTimeout = timeout
+	}
+	return t
+}
+
+// newQUICConfig bounds the QUIC handshake so that a blocked UDP path fails
+// early enough to leave time for the TCP fallback within the same header
+// budget, and keeps idle connections (event streams) alive with keep-alives.
+func newQUICConfig(timeout time.Duration) *quic.Config {
+	handshake := quicHandshakeTimeout
+	if timeout > 0 && timeout/2 < handshake {
+		handshake = timeout / 2
+	}
+	return &quic.Config{
+		HandshakeIdleTimeout: handshake,
+		MaxIdleTimeout:       quicMaxIdleTimeout,
+		KeepAlivePeriod:      quicKeepAlivePeriod,
+	}
 }

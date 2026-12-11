@@ -364,7 +364,14 @@ func TestNewReturnsAltSvcClientWhenHTTP3Enabled(t *testing.T) {
 	if !ok {
 		t.Fatalf("expected *http.Client, got %T", client)
 	}
-	if _, ok2 := hc.Transport.(*altSvcTransport); !ok2 {
-		t.Fatalf("expected altSvcTransport, got %T", hc.Transport)
+	tt, ok := hc.Transport.(*timeoutTransport)
+	if !ok {
+		t.Fatalf("expected timeoutTransport, got %T", hc.Transport)
+	}
+	if _, ok2 := tt.next.(*altSvcTransport); !ok2 {
+		t.Fatalf("expected altSvcTransport inside timeoutTransport, got %T", tt.next)
+	}
+	if hc.Timeout != 0 {
+		t.Fatalf("http.Client.Timeout = %s, want 0 (it would cap streams and downloads)", hc.Timeout)
 	}
 }

@@ -54,7 +54,7 @@ func startSSE(ctx context.Context, doer httpclient.Doer, url string, trigger fun
 			return
 		}
 		logger.Printf("sse connecting to %s", url)
-		req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+		req, err := http.NewRequestWithContext(httpclient.WithStreaming(ctx), http.MethodGet, url, nil)
 		if err != nil {
 			logger.Printf("sse request build failed: %v", err)
 			return
