@@ -4,13 +4,13 @@ import (
 	"bufio"
 	"context"
 	"errors"
-	"fmt"
 	"io"
 	"log"
 	"net/http"
 	"strings"
 	"time"
 
+	"github.com/TomTonic/websyncd/internal/format"
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/syncer"
 )
@@ -158,9 +158,9 @@ func serveHeartbeatProbe(w http.ResponseWriter, r *http.Request, state *healthSt
 	if reason != "" {
 		_, _ = io.WriteString(w, "reason="+reason+"\n")
 	}
-	_, _ = io.WriteString(w, "loop_beat_age="+formatAge(s.LastLoopBeat, s.Now)+"\n")
-	_, _ = io.WriteString(w, "last_success_age="+formatAge(s.LastSuccessAt, s.Now)+"\n")
-	_, _ = io.WriteString(w, "last_failure_age="+formatAge(s.LastFailureAt, s.Now)+"\n")
+	_, _ = io.WriteString(w, "loop_beat_age="+format.Age(s.LastLoopBeat, s.Now)+"\n")
+	_, _ = io.WriteString(w, "last_success_age="+format.Age(s.LastSuccessAt, s.Now)+"\n")
+	_, _ = io.WriteString(w, "last_failure_age="+format.Age(s.LastFailureAt, s.Now)+"\n")
 	if s.LastError != "" {
 		// Sanitise the error string: server-controlled content may contain
 		// newlines that would inject fake key=value lines into the response.
@@ -217,9 +217,9 @@ func logSyncReport(logger *log.Logger, trigger string, elapsed time.Duration, re
 			trigger,
 			report.DownloadDecision,
 			report.Protocol,
-			formatBytes(report.TransferBytes),
+			format.Bytes(report.TransferBytes),
 			report.TransferDuration.Truncate(time.Millisecond),
-			formatRate(report.TransferRateBytesPerSec),
+			format.Rate(report.TransferRateBytesPerSec),
 		)
 	} else {
 		skipReason := report.DownloadSkipReason
@@ -247,7 +247,7 @@ func logSyncReport(logger *log.Logger, trigger string, elapsed time.Duration, re
 
 	prevSize := "none"
 	if report.PreviousFileSize >= 0 {
-		prevSize = formatBytes(report.PreviousFileSize)
+		prevSize = format.Bytes(report.PreviousFileSize)
 	}
 
 	freshness := "unknown"
@@ -267,52 +267,11 @@ func logSyncReport(logger *log.Logger, trigger string, elapsed time.Duration, re
 		action,
 		reason,
 		prevSize,
-		formatBytes(report.NewFileSize),
-		formatBytesSigned(report.SizeDeltaBytes),
+		format.Bytes(report.NewFileSize),
+		format.BytesSigned(report.SizeDeltaBytes),
 		freshness,
 		elapsed.Truncate(time.Millisecond),
 	)
-}
-
-func formatBytes(n int64) string {
-	if n < 0 {
-		return "unknown"
-	}
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
-func formatBytesSigned(n int64) string {
-	if n < 0 {
-		return "-" + formatBytes(-n)
-	}
-	return "+" + formatBytes(n)
-}
-
-func formatRate(bytesPerSec float64) string {
-	if bytesPerSec <= 0 {
-		return "n/a"
-	}
-	return fmt.Sprintf("%s/s", formatBytes(int64(bytesPerSec)))
-}
-
-func formatAge(at, now time.Time) string {
-	if at.IsZero() {
-		return "never"
-	}
-	age := now.Sub(at)
-	if age < 0 {
-		age = 0
-	}
-	return age.Truncate(time.Second).String()
 }
 
 func sleepOrDone(ctx context.Context, d time.Duration) bool {

@@ -8,6 +8,8 @@ import (
 	"path/filepath"
 	"syscall"
 	"time"
+
+	"github.com/TomTonic/websyncd/internal/format"
 )
 
 // writeResult describes the outcome of writing a downloaded response body to
@@ -94,9 +96,9 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 			avgRate := float64(result.TransferredBytes) / now.Sub(copyStarted).Seconds()
 			s.logf(
 				"sync download progress: transferred=%s interval_rate=%s avg_rate=%s elapsed=%s",
-				formatBytes(result.TransferredBytes),
-				formatRate(intervalRate),
-				formatRate(avgRate),
+				format.Bytes(result.TransferredBytes),
+				format.Rate(intervalRate),
+				format.Rate(avgRate),
 				now.Sub(copyStarted).Truncate(time.Millisecond),
 			)
 			lastProgress = now
@@ -116,7 +118,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 
 	// Detect if the server sent more data than permitted.
 	if s.MaxDownloadBytes > 0 && result.TransferredBytes > s.MaxDownloadBytes {
-		return result, fmt.Errorf("response body exceeds maximum download size %s", formatBytes(s.MaxDownloadBytes))
+		return result, fmt.Errorf("response body exceeds maximum download size %s", format.Bytes(s.MaxDownloadBytes))
 	}
 
 	if syncErr := tmp.Sync(); syncErr != nil {
@@ -156,7 +158,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 	} else if equal {
 		result.Replaced = false
 		result.ReplaceSkipReason = "downloaded content is identical to local file"
-		s.logf("sync file replace skipped: reason=%q size=%s", result.ReplaceSkipReason, formatBytes(result.NewFileSize))
+		s.logf("sync file replace skipped: reason=%q size=%s", result.ReplaceSkipReason, format.Bytes(result.NewFileSize))
 		cleanup = true
 		return result, nil
 	}
@@ -165,7 +167,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 		return result, err
 	}
 	result.Replaced = true
-	s.logf("sync file replaced atomically: new_size=%s", formatBytes(result.NewFileSize))
+	s.logf("sync file replaced atomically: new_size=%s", format.Bytes(result.NewFileSize))
 	cleanup = false
 	return result, nil
 }

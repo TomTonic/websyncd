@@ -10,6 +10,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/TomTonic/websyncd/internal/format"
 )
 
 // HTTPDoer is the minimal HTTP interface required by Syncer. *http.Client and
@@ -81,12 +83,8 @@ type SyncReport struct {
 // error if the HTTP request fails, the server returns a non-2xx status, or the
 // atomic write fails.
 func (s *Syncer) Sync(ctx context.Context) error {
-	report, err := s.SyncWithReport(ctx)
-	if err != nil {
-		return err
-	}
-	_ = report
-	return nil
+	_, err := s.SyncWithReport(ctx)
+	return err
 }
 
 // SyncWithReport executes a sync and returns a detailed SyncReport describing
@@ -164,9 +162,9 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 		s.logf(
 			"sync download failed: protocol=%s transferred=%s duration=%s avg_rate=%s error=%v",
 			report.Protocol,
-			formatBytes(report.TransferBytes),
+			format.Bytes(report.TransferBytes),
 			report.TransferDuration.Truncate(time.Millisecond),
-			formatRate(report.TransferRateBytesPerSec),
+			format.Rate(report.TransferRateBytesPerSec),
 			err,
 		)
 		return report, err
@@ -178,9 +176,9 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 	s.logf(
 		"sync download completed: protocol=%s transferred=%s duration=%s avg_rate=%s",
 		report.Protocol,
-		formatBytes(report.TransferBytes),
+		format.Bytes(report.TransferBytes),
 		report.TransferDuration.Truncate(time.Millisecond),
-		formatRate(report.TransferRateBytesPerSec),
+		format.Rate(report.TransferRateBytesPerSec),
 	)
 	if report.PreviousFileSize >= 0 {
 		report.SizeDeltaBytes = writeResult.NewFileSize - report.PreviousFileSize
@@ -246,29 +244,6 @@ func (s *Syncer) logf(format string, args ...any) {
 	if s.Logf != nil {
 		s.Logf(format, args...)
 	}
-}
-
-func formatBytes(n int64) string {
-	if n < 0 {
-		return "unknown"
-	}
-	const unit = 1024
-	if n < unit {
-		return fmt.Sprintf("%d B", n)
-	}
-	div, exp := int64(unit), 0
-	for v := n / unit; v >= unit; v /= unit {
-		div *= unit
-		exp++
-	}
-	return fmt.Sprintf("%.1f %ciB", float64(n)/float64(div), "KMGTPE"[exp])
-}
-
-func formatRate(bytesPerSec float64) string {
-	if bytesPerSec <= 0 {
-		return "n/a"
-	}
-	return fmt.Sprintf("%s/s", formatBytes(int64(bytesPerSec)))
 }
 
 func responseProtocol(resp *http.Response) string {
