@@ -89,19 +89,22 @@ func TestHandleTriggerFailure(t *testing.T) {
 	}
 }
 
-// TestHandleTriggerCanceled verifies that cancellation errors stop the run loop
-// without recording a failed sync.
+// TestHandleTriggerCanceled verifies that a shutdown during a sync stops the
+// run loop without recording a failed sync.
 //
 // This test covers shutdown semantics for in-flight sync operations.
 //
-// It simulates context cancellation from the sync layer and asserts stop=true.
+// It cancels the daemon context, lets the sync layer return the resulting
+// cancellation error and asserts stop=true.
 func TestHandleTriggerCanceled(t *testing.T) {
 	var lines []string
 	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
 	health := newHealthState(time.Now())
 	syncerMock := &mockReportSyncer{err: context.Canceled}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
 
-	stop := handleTrigger(context.Background(), syncerMock, health, logger, "test")
+	stop := handleTrigger(ctx, syncerMock, health, logger, "test")
 	if !stop {
 		t.Fatalf("handleTrigger returned stop=false, want true")
 	}
@@ -301,4 +304,26 @@ func lockAcquireForTest(resource, output string) (testLease, error) {
 		return nil, err
 	}
 	return lockLease{releaseFn: l.Release}, nil
+}
+
+// TestHandleTriggerCancellationErrorWithoutShutdown verifies that a sync error
+// that merely looks like a cancellation (for example from an upstream
+// library) does not stop the daemon while it is not shutting down.
+//
+// This test covers shutdown detection in the app run loop.
+//
+// It returns context.Canceled from the sync layer with a live daemon context
+// and asserts that the loop continues and the failure is recorded.
+func TestHandleTriggerCancellationErrorWithoutShutdown(t *testing.T) {
+	var lines []string
+	logger := log.New(&testLogWriter{lines: &lines}, "", 0)
+	health := newHealthState(time.Now())
+	syncerMock := &mockReportSyncer{err: context.Canceled}
+
+	if stop := handleTrigger(context.Background(), syncerMock, health, logger, "test"); stop {
+		t.Fatalf("handleTrigger returned stop=true without shutdown")
+	}
+	if s := health.snapshot(time.Now()); s.SyncFailure != 1 {
+		t.Fatalf("SyncFailure = %d, want 1", s.SyncFailure)
+	}
 }

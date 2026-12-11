@@ -184,8 +184,8 @@ func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, log
 	health.recordSyncStart(started)
 	report, err := s.SyncWithReport(ctx)
 	if err != nil {
-		if errors.Is(err, context.Canceled) {
-			return true // caller should exit
+		if ctx.Err() != nil {
+			return true // shutdown in progress: caller should exit
 		}
 		logger.Printf("sync failed after %s: %v", time.Since(started), err)
 		health.recordSyncFailure(time.Now(), err)
