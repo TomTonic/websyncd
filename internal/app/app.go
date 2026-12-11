@@ -66,7 +66,11 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	doer, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
 	defer func() { _ = closeClient() }()
 
-	l, err := lock.Acquire(cfg.ResourceURL, cfg.OutputPath, cfg.LockTTL, time.Now)
+	for _, w := range cfg.Warnings {
+		logger.Printf("configuration warning: %s", w)
+	}
+
+	l, err := lock.Acquire(cfg.ResourceURL, cfg.OutputPath)
 	if err != nil {
 		if errors.Is(err, lock.ErrLocked) {
 			return fmt.Errorf("another instance is already syncing this resource")

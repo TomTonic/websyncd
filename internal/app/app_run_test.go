@@ -218,7 +218,6 @@ func TestRunStartupSyncAndShutdown(t *testing.T) {
 		OutputPath:               out,
 		PollInterval:             time.Hour,
 		HTTPTimeout:              2 * time.Second,
-		LockTTL:                  time.Minute,
 		DownloadProgressInterval: 10 * time.Millisecond,
 	}
 
@@ -274,7 +273,6 @@ func TestRunReturnsLockConflict(t *testing.T) {
 		OutputPath:               out,
 		PollInterval:             time.Hour,
 		HTTPTimeout:              time.Second,
-		LockTTL:                  time.Minute,
 		DownloadProgressInterval: 10 * time.Millisecond,
 	}
 	err = Run(context.Background(), cfg, log.New(io.Discard, "", 0))
@@ -299,7 +297,7 @@ func (l lockLease) release() error {
 }
 
 func lockAcquireForTest(resource, output string) (testLease, error) {
-	l, err := lock.Acquire(resource, output, time.Minute, time.Now)
+	l, err := lock.Acquire(resource, output)
 	if err != nil {
 		return nil, err
 	}
