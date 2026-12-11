@@ -45,6 +45,9 @@ type CloseFunc func() error
 // A timeout produces an error wrapping ErrTimeout. A non-positive timeout
 // disables these limits.
 //
+// Redirects are followed up to 10 hops, but never from https to http: such
+// a downgrade fails with an error wrapping ErrInsecureRedirect.
+//
 // enableHTTP3, when true (the default), wraps the TCP transport with an
 // Alt-Svc-aware RoundTripper: the first request to an origin uses TCP; if the
 // response carries an Alt-Svc header advertising h3 the origin is promoted to
@@ -84,7 +87,8 @@ func newClient(timeout time.Duration, enableHTTP3 bool, tlsConfig *tls.Config) (
 	}
 
 	client := &http.Client{
-		Transport: &timeoutTransport{next: transport, timeout: timeout},
+		Transport:     &timeoutTransport{next: transport, timeout: timeout},
+		CheckRedirect: checkRedirect,
 	}
 	return client, closeFn
 }

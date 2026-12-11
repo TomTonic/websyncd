@@ -170,6 +170,9 @@ Each sync cycle produces structured log lines that explain:
 ### Instance locking
 The lock file path is derived from a SHA-256 digest of `RESOURCE_URL + "|" + OUTPUT_PATH`. This allows multiple websyncd instances to run concurrently for different resource/output combinations on the same host, while still preventing duplicate instances for the same pair. If a lock file is found that is older than `LOCK_TTL`, it is treated as stale (the previous process likely crashed) and removed.
 
+### Redirects
+Redirects are followed up to 10 hops. A redirect from `https` to plain `http` (anywhere in the chain) is refused with an error, because following it would silently download the resource without TLS although the configured URL uses `https`. Redirects from `http` to `https` and between `https` URLs work as usual.
+
 ### HTTP/3 Auto-Upgrade (Alt-Svc)
 HTTP/3 is enabled by default. The mechanism is based on the server-advertised `Alt-Svc` HTTP response header:
 
