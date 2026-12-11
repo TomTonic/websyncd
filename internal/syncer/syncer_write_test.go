@@ -375,3 +375,85 @@ func testFileOwnerGroup(info os.FileInfo) (uid int, gid int, err error) {
 	}
 	return int(stat.Uid), int(stat.Gid), nil
 }
+
+// TestWriteAtomicallyCreatesReadableParentDirectories verifies that when
+// websyncd creates the directories leading to the output file, everyone who
+// is allowed to read the file can also traverse those directories, and that
+// configured ownership applies to them as well.
+//
+// This test covers parent directory creation in the syncer package.
+//
+// For a nested, not yet existing output path it checks the mode of every
+// created directory (independent of a restrictive umask), the ownership
+// when OUTPUT_FILE_ATTRIBUTES is set, and that an existing directory is not
+// modified.
+func TestWriteAtomicallyCreatesReadableParentDirectories(t *testing.T) {
+	oldUmask := syscall.Umask(0o077)
+	t.Cleanup(func() { syscall.Umask(oldUmask) })
+	uid, gid := os.Getuid(), os.Getgid()
+
+	cases := []struct {
+		name     string
+		attrsSet bool
+		fileMode os.FileMode
+		wantDir  os.FileMode
+	}{
+		{"default attributes give world-traversable dirs", false, 0, 0o755},
+		{"group-readable file gives group-traversable dirs", true, 0o640, 0o750},
+		{"private file gives private dirs", true, 0o600, 0o700},
+		{"world-readable file", true, 0o644, 0o755},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if err := os.Chmod(root, 0o711); err != nil { //nolint:gosec // G302: directory must stay traversable for the test
+				t.Fatalf("chmod root: %v", err)
+			}
+			out := filepath.Join(root, "a", "b", "c", "file.txt")
+			s := &Syncer{
+				OutputPath:              out,
+				OutputFileAttributesSet: tc.attrsSet,
+				OutputFileMode:          tc.fileMode,
+				OutputFileUID:           uid,
+				OutputFileGID:           gid,
+			}
+			if _, err := s.writeAtomically(strings.NewReader("data")); err != nil {
+				t.Fatalf("writeAtomically: %v", err)
+			}
+			for _, d := range []string{"a", "a/b", "a/b/c"} {
+				info, err := os.Stat(filepath.Join(root, d))
+				if err != nil {
+					t.Fatalf("stat %s: %v", d, err)
+				}
+				if got := info.Mode().Perm(); got != tc.wantDir {
+					t.Fatalf("mode of %s = %#o, want %#o", d, got, tc.wantDir)
+				}
+				gotUID, gotGID, err := testFileOwnerGroup(info)
+				if err != nil || gotUID != uid || gotGID != gid {
+					t.Fatalf("owner of %s = %d:%d (%v), want %d:%d", d, gotUID, gotGID, err, uid, gid)
+				}
+			}
+			if info, _ := os.Stat(root); info.Mode().Perm() != 0o711 {
+				t.Fatalf("existing directory was modified: %#o", info.Mode().Perm())
+			}
+		})
+	}
+}
+
+// TestDirModeFor verifies the rule that maps the output file mode to the
+// mode of created parent directories.
+//
+// This test covers dirModeFor in the syncer package.
+//
+// It checks that read permission becomes read+execute and that the owner
+// always keeps full access.
+func TestDirModeFor(t *testing.T) {
+	cases := []struct{ in, want os.FileMode }{
+		{0o644, 0o755}, {0o640, 0o750}, {0o600, 0o700}, {0o444, 0o755}, {0o604, 0o705}, {0o000, 0o700},
+	}
+	for _, tc := range cases {
+		if got := dirModeFor(tc.in); got != tc.want {
+			t.Fatalf("dirModeFor(%#o) = %#o, want %#o", tc.in, got, tc.want)
+		}
+	}
+}
