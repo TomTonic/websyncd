@@ -36,7 +36,7 @@ type writeResult struct {
 func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 	result := writeResult{}
 	dir := filepath.Dir(s.OutputPath)
-	if err := os.MkdirAll(dir, 0o750); err != nil {
+	if err := s.ensureOutputDir(dir); err != nil {
 		return result, err
 	}
 
@@ -173,6 +173,68 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 	s.logf("sync file replaced atomically: new_size=%s", format.Bytes(result.NewFileSize))
 	cleanup = false
 	return result, nil
+}
+
+// ensureOutputDir creates missing parent directories of the output file.
+//
+// Each directory the daemon creates gets a mode derived from the output file
+// mode (see dirModeFor), set explicitly so the process umask does not
+// interfere, and, when OUTPUT_FILE_ATTRIBUTES is set, its owner and group.
+// Existing directories are never changed.
+func (s *Syncer) ensureOutputDir(dir string) error {
+	var missing []string
+	for d := dir; ; d = filepath.Dir(d) {
+		if _, err := os.Stat(d); err == nil {
+			break
+		} else if !os.IsNotExist(err) {
+			return err
+		}
+		missing = append(missing, d)
+		if parent := filepath.Dir(d); parent == d {
+			break
+		}
+	}
+	if len(missing) == 0 {
+		return nil
+	}
+
+	fileMode, uid, gid, chown := s.OutputFileMode, s.OutputFileUID, s.OutputFileGID, s.OutputFileAttributesSet
+	if !chown {
+		fileMode = 0o644
+	}
+	mode := dirModeFor(fileMode)
+	for i := len(missing) - 1; i >= 0; i-- {
+		d := missing[i]
+		if err := os.Mkdir(d, mode); err != nil && !os.IsExist(err) {
+			return err
+		}
+		if err := os.Chmod(d, mode); err != nil {
+			return err
+		}
+		if chown {
+			if err := os.Chown(d, uid, gid); err != nil {
+				return fmt.Errorf("set owner of created directory %s: %w", d, err)
+			}
+		}
+		s.logf("sync created directory: path=%s mode=%#o", d, mode)
+	}
+	return nil
+}
+
+// dirModeFor derives the mode of a created parent directory from the output
+// file mode: the owner always gets rwx (the daemon must create temporary
+// files there), group and others get r-x wherever the file is readable for
+// them, so everyone who may read the file can also reach it. 0644 becomes
+// 0755, 0640 becomes 0750, 0600 becomes 0700.
+func dirModeFor(fileMode os.FileMode) os.FileMode {
+	m := os.FileMode(0o700)
+	if fileMode&0o040 != 0 {
+		m |= 0o050
+	}
+	if fileMode&0o004 != 0 {
+		m |= 0o005
+	}
+	return m
 }
 
 func (s *Syncer) resolveOutputFileAttributes() (mode os.FileMode, uid int, gid int, applyOwnerGroup bool, err error) {
