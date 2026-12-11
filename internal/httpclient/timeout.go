@@ -115,6 +115,7 @@ type guardedBody struct {
 	once    sync.Once
 }
 
+// Read reads from the body, restarting the stall timer on data.
 func (b *guardedBody) Read(p []byte) (int, error) {
 	n, err := b.rc.Read(p)
 	if n > 0 {
@@ -126,6 +127,7 @@ func (b *guardedBody) Read(p []byte) (int, error) {
 	return n, err
 }
 
+// Close stops the timer, releases the request context and closes the body.
 func (b *guardedBody) Close() error {
 	b.once.Do(func() {
 		b.wd.stop()
