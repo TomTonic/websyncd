@@ -30,6 +30,9 @@ func TestURL(t *testing.T) {
 		{"user without password is removed", "https://token@example.com/", "https://example.com/"},
 		{"unparsable url is cut at query", "https://u:p@exa mple.com/%zz?token=abc", "https://exa mple.com/%zz"},
 		{"unparsable url without scheme loses userinfo", "u:p@host/%zz", "host/%zz"},
+		{"hostless url with credentials in path is stripped", "//:@//a:b@x/?t=1", "x/"},
+		{"scheme-like text later in the string is not a scheme", "//0@/://", "/://"},
+		{"invalid scheme is not kept", "1x://u:p@h/%zz", "h/%zz"},
 		{"malformed query is replaced entirely", "https://example.com/?%zz", "https://example.com/?REDACTED"},
 	}
 	for _, tc := range cases {
