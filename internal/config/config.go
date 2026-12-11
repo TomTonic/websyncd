@@ -40,6 +40,7 @@ type Config struct {
 	OutputFileMode           os.FileMode   // mode from OUTPUT_FILE_ATTRIBUTES, default 0644
 	OutputFileUID            int           // uid from OUTPUT_FILE_ATTRIBUTES
 	OutputFileGID            int           // gid from OUTPUT_FILE_ATTRIBUTES
+	InContainer              bool          // WEBSYNCD_IN_CONTAINER; set by the container image
 	// Warnings lists non-fatal configuration problems, such as deprecated
 	// variables, that the daemon should log at startup.
 	Warnings []string
@@ -131,6 +132,8 @@ func loadOptional(cfg *Config) []error {
 	cfg.EnableHTTP3, err = envBool("ENABLE_HTTP3", true)
 	add(err)
 	cfg.MaxDownloadBytes, err = envSize("MAX_DOWNLOAD_BYTES", 0)
+	add(err)
+	cfg.InContainer, err = envBool("WEBSYNCD_IN_CONTAINER", false)
 	add(err)
 
 	if attrsRaw := strings.TrimSpace(os.Getenv("OUTPUT_FILE_ATTRIBUTES")); attrsRaw != "" {

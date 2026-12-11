@@ -23,6 +23,10 @@ RUN set -eux; \
 # HEARTBEAT_ADDR to an empty value to disable them (the check then passes).
 ENV HEARTBEAT_ADDR=:8081
 
+# Tells websyncd to phrase permission diagnostics for containers (host paths,
+# the container user).
+ENV WEBSYNCD_IN_CONTAINER=1
+
 # Run unprivileged by default. /data is owned by this user, so named volumes
 # mounted there are writable. OUTPUT_FILE_ATTRIBUTES (chown) needs root:
 # run with --user 0:0 in that case.

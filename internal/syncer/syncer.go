@@ -59,9 +59,16 @@ type Syncer struct {
 	// from the syncing goroutine and must be cheap. app uses it to detect
 	// hung syncs for the liveness probe.
 	Progress func()
+	// InContainer selects container-specific advice (host paths, the
+	// container user) in the diagnostics of a failed output check
+	// (WEBSYNCD_IN_CONTAINER, set by the image).
+	InContainer bool
 
 	etag         string
 	lastModified string
+	// lastCheckErr is the last failed output check, so CheckOutput logs a
+	// repeated diagnostic only once.
+	lastCheckErr string
 }
 
 // SyncReport describes what happened during a sync attempt.
@@ -106,8 +113,11 @@ type SyncReport struct {
 // Validators are kept in memory only: after a restart the first sync always
 // downloads (but does not replace an identical file).
 //
+// Before any request, Sync runs CheckOutput: if the output file could not be
+// written, it returns that *OutputAccessError without contacting the server.
+//
 // Returns nil on success (including when the resource is unchanged). Returns an
-// error if the HTTP request fails, the server returns a non-2xx status for
+// error if the output check fails, the HTTP request fails, the server returns a non-2xx status for
 // GET, or the atomic write fails. Use SyncWithReport to learn what happened.
 func (s *Syncer) Sync(ctx context.Context) error {
 	_, err := s.SyncWithReport(ctx)
@@ -143,6 +153,10 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 
 	if s.Client == nil {
 		return report, fmt.Errorf("http client is required")
+	}
+	// Make no request at all when the result could not be stored.
+	if err := s.CheckOutput(); err != nil {
+		return report, err
 	}
 	ctx = s.withProgressTrace(ctx)
 

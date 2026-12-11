@@ -94,6 +94,12 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 		OutputFileUID:           cfg.OutputFileUID,
 		OutputFileGID:           cfg.OutputFileGID,
 		Progress:                func() { health.recordProgress(time.Now()) },
+		InContainer:             cfg.InContainer,
+	}
+	// Refuse to start when synced content could not be stored; the check
+	// logs a diagnostic with the running user and the fixes.
+	if checkErr := s.CheckOutput(); checkErr != nil {
+		return checkErr
 	}
 	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()

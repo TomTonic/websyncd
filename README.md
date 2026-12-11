@@ -61,7 +61,7 @@ docker run --rm \
   ghcr.io/tomtonic/websyncd:latest
 ```
 
-With a **bind mount**, the host directory must be writable for UID 65532, or the container must run as the directory owner:
+With a **bind mount**, the host directory must be writable for UID 65532, or the container must run as the directory owner (see [File permissions](#file-permissions)):
 
 ```sh
 mkdir -p data
@@ -72,7 +72,7 @@ docker run --rm --user "$(id -u):$(id -g)" \
   ghcr.io/tomtonic/websyncd:latest
 ```
 
-**`OUTPUT_FILE_ATTRIBUTES` and non-root:** setting a different owner/group requires `chown`, which an unprivileged user cannot do; the sync then fails with `operation not permitted`. Run the container as root (`--user 0:0`) when you need `OUTPUT_FILE_ATTRIBUTES` with a foreign UID/GID. Setting only the mode, with the container's own UID/GID, works without root.
+**`OUTPUT_FILE_ATTRIBUTES` and non-root:** setting a different owner/group requires `chown`, which an unprivileged user cannot do; websyncd then refuses to start and explains why. Run the container as root (`--user 0:0`) when you need `OUTPUT_FILE_ATTRIBUTES` with a foreign UID/GID. Setting only the mode, with the container's own UID/GID, works without root. See [File permissions](#file-permissions).
 
 ### Health check command
 
@@ -96,6 +96,49 @@ docker compose cp adguard-filter-updater:/data/adguard-filter.txt .
 ```
 
 Mount the same volume into the containers that consume the files.
+
+### File permissions
+
+websyncd writes each download to a temporary file in the output directory and renames it over `OUTPUT_PATH`. The user websyncd runs as therefore needs:
+
+| Access | Why |
+|---|---|
+| Write and search (`wx`) permission on the output directory | To create the temporary file and rename it. If the directory is missing, write permission on the closest existing parent, to create it. |
+| Read permission on an existing output file | An identical download does not replace the file; websyncd compares it with the existing one. |
+| Ownership of an existing output file, or root | Without `OUTPUT_FILE_ATTRIBUTES`, the replacement gets the owner and group of the file it replaces. Giving a file to another user needs root (another group works if websyncd is a member of it). |
+| Root | `OUTPUT_FILE_ATTRIBUTES` with an owner or group other than websyncd's own. |
+
+In a directory with the sticky bit (such as `/tmp`), only root, the file's owner and the directory's owner can replace a file. A read-only mount (`:ro`) cannot work.
+
+websyncd checks all of this at startup, before it makes any request, by trying the file operations of a sync on a probe file. If a sync could not store its result, websyncd logs a diagnostic and exits with status `1`. The check runs again before every sync: a permission problem that appears while websyncd runs fails that sync without contacting the server, counts toward `/readyz`, and is retried with backoff. The diagnostic names the user websyncd runs as, the owner and mode of the output directory and file, and the fixes:
+
+```text
+output check failed: cannot keep the owner of existing file /etc/coredns/denylist.d/hosts.txt: operation not permitted
+  running as: uid=65532 gid=65532 groups=65532
+  /etc/coredns/denylist.d: owner=65532:65532 mode=drwxr-xr-x
+  /etc/coredns/denylist.d/hosts.txt: owner=0(root):0(root) mode=-rw-r--r--
+  without OUTPUT_FILE_ATTRIBUTES, websyncd gives the new file the owner and group of the file it replaces; giving a file to another user needs root.
+  fix one of:
+    1. give /etc/coredns/denylist.d/hosts.txt to uid 65532: on the Docker host: chown 65532:65532 <host path of /etc/coredns/denylist.d/hosts.txt> (or delete the file)
+    2. run the container as root: user: "0:0" (compose) or --user 0:0 (docker run)
+  see https://github.com/TomTonic/websyncd#file-permissions
+```
+
+**In a container**, the image runs as `65532:65532`. Fix permission problems in one of two ways:
+
+1. Give the host directory, and an output file that already exists, to UID 65532. Run this on the Docker host, with the host path of the mounted directory:
+
+   ```sh
+   sudo chown 65532:65532 /srv/denylists            # the directory mounted into the container
+   sudo chown 65532:65532 /srv/denylists/hosts.txt  # an output file written by an earlier version
+   ```
+
+   With directory mode `0755` and file mode `0644` (the default), other containers that mount the same directory, such as a DNS server, can still read the files. Named volumes need none of this: Docker initializes them with the owner of the image's `/data`.
+2. Run the container as root: `user: "0:0"` in compose, `--user 0:0` with `docker run`. This is also required for `OUTPUT_FILE_ATTRIBUTES` with a foreign owner.
+
+**Upgrading from 0.2.x:** earlier images ran as root, so existing output directories and files usually belong to root. With the first way, change the owner of both.
+
+**Without a container**, give the directory (and an existing output file) to the user that runs websyncd, or run websyncd as the owner of the directory, for example with `User=` in a systemd unit.
 
 ## CI and Release Workflows
 
@@ -140,6 +183,7 @@ gh attestation verify websyncd-linux-amd64 --repo TomTonic/websyncd
 | `LOCK_TTL`           | no       | —        | **Deprecated, ignored.** The instance lock no longer expires; it is released by the operating system when the holding process exits. If set, a warning is logged at startup. |
 | `ENABLE_HTTP3`       | no       | `true`   | Set to `false` to disable HTTP/3 Auto-Upgrade entirely (useful when QUIC is blocked or causes problems). When `true` (default), the first request to an origin uses TCP; if the server's `Alt-Svc` response header advertises `h3`, subsequent requests use HTTP/3 (QUIC) automatically. A per-origin cooldown of ~7 minutes prevents repeated QUIC retries after a failure. |
 | `DOWNLOAD_PROGRESS_INTERVAL` | no | `5s` | How often to emit progress log messages during long-running downloads (Go duration string, e.g. `5s`, `1m`, `500ms`). |
+| `WEBSYNCD_IN_CONTAINER` | no    | `false`  | Set to `true` (or `1`) by the container image. It only changes the wording of permission diagnostics: fixes then name host paths and the container user (see [File permissions](#file-permissions)). |
 | `MAX_DOWNLOAD_BYTES` | no       | `0`      | Maximum allowed size for a downloaded response body. A non-negative integer with an optional unit: `B`, decimal `KB`/`MB`/`GB`/`TB` (powers of 1000) or binary `KiB`/`MiB`/`GiB`/`TiB` (powers of 1024), case-insensitive, e.g. `10MiB` or `500 MB`. Use a value >0 to protect against runaway responses; `0` means no limit. |
 
 Unset or empty optional variables use their defaults. A variable that is set to an invalid value (for example `POLL_INTERVAL=30` without unit, `HTTP_TIMEOUT=0s`, `ENABLE_HTTP3=flase` or `MAX_DOWNLOAD_BYTES=10XB`) is a startup error that names the variable; websyncd exits instead of silently using a default. Durations must be positive Go duration strings such as `30s`, `5m` or `1h`; booleans accept `true`/`false` (also `1`/`0`).
@@ -209,7 +253,7 @@ The downloaded body is written to a temporary file (`.websyncd-*`) in the same d
 
 When `OUTPUT_FILE_ATTRIBUTES` is not configured, replacement files inherit owner/group/permissions from the existing target file. On first write (no existing target), default process owner/group are used and permissions default to `0644` (`ugo+r`).
 
-Missing parent directories of `OUTPUT_PATH` are created one by one. Their permissions are derived from the file mode so that everyone who may read the file can also reach it: the owner always gets `rwx`, group and others get `r-x` where the file is readable for them (file `0644` → directories `0755`, `0640` → `0750`, `0600` → `0700`; without `OUTPUT_FILE_ATTRIBUTES` the file default `0644` applies). The mode is set explicitly, independent of the process umask. With `OUTPUT_FILE_ATTRIBUTES`, created directories also get its owner and group. Directories that already exist are never changed.
+Missing parent directories of `OUTPUT_PATH` are created one by one. Their permissions are derived from the file mode so that everyone who may read the file can also reach it: the owner always gets `rwx`, group and others get `r-x` where the file is readable for them (file `0644` → directories `0755`, `0640` → `0750`, `0600` → `0700`; without `OUTPUT_FILE_ATTRIBUTES` the file default `0644` applies). The mode is set explicitly, independent of the process umask. With `OUTPUT_FILE_ATTRIBUTES`, created directories also get its owner and group. Directories that already exist are never changed. Which permissions websyncd needs, and how it checks them before syncing, is described in [File permissions](#file-permissions).
 
 ### Trigger coalescing
 All sync sources (poll timer, webhook, SSE) feed into a single buffered channel of capacity 1. If multiple triggers arrive while a sync is already in progress, they collapse into a single pending re-check, preventing redundant back-to-back fetches.
