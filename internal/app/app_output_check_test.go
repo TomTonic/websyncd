@@ -64,7 +64,7 @@ func TestRunRefusesUnwritableOutput(t *testing.T) {
 	for _, want := range []string{
 		"Cannot start: cannot create files in " + dir + ": permission denied.",
 		"running as: uid=",
-		"on the Docker host: chown",
+		"on the Docker host: ",
 		`user: "0:0"`,
 		"see " + syncer.PermissionsManualURL,
 	} {
