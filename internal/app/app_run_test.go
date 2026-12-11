@@ -30,11 +30,18 @@ func (m mockDoer) Do(req *http.Request) (*http.Response, error) {
 type mockReportSyncer struct {
 	report syncer.SyncReport
 	err    error
-	calls  int
+	// errs, if set, is consumed one entry per call before err applies.
+	errs  []error
+	calls int
 }
 
 func (m *mockReportSyncer) SyncWithReport(context.Context) (syncer.SyncReport, error) {
 	m.calls++
+	if len(m.errs) > 0 {
+		err := m.errs[0]
+		m.errs = m.errs[1:]
+		return m.report, err
+	}
 	return m.report, m.err
 }
 
@@ -51,9 +58,9 @@ func TestHandleTriggerSuccess(t *testing.T) {
 	health := newHealthState(time.Now())
 	syncerMock := &mockReportSyncer{report: syncer.SyncReport{DownloadPerformed: true}}
 
-	stop := handleTrigger(context.Background(), syncerMock, health, logger, "test")
-	if stop {
-		t.Fatalf("handleTrigger returned stop=true, want false")
+	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
+	if got != syncSucceeded {
+		t.Fatalf("handleTrigger = %v, want syncSucceeded", got)
 	}
 	if syncerMock.calls != 1 {
 		t.Fatalf("SyncWithReport calls = %d, want 1", syncerMock.calls)
@@ -76,9 +83,9 @@ func TestHandleTriggerFailure(t *testing.T) {
 	health := newHealthState(time.Now())
 	syncerMock := &mockReportSyncer{err: errors.New("boom")}
 
-	stop := handleTrigger(context.Background(), syncerMock, health, logger, "test")
-	if stop {
-		t.Fatalf("handleTrigger returned stop=true, want false")
+	got := handleTrigger(context.Background(), syncerMock, health, logger, "test")
+	if got != syncFailed {
+		t.Fatalf("handleTrigger = %v, want syncFailed", got)
 	}
 	s := health.snapshot(time.Now())
 	if s.SyncTotal != 1 || s.SyncSuccess != 0 || s.SyncFailure != 1 {
@@ -104,9 +111,8 @@ func TestHandleTriggerCanceled(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 
-	stop := handleTrigger(ctx, syncerMock, health, logger, "test")
-	if !stop {
-		t.Fatalf("handleTrigger returned stop=false, want true")
+	if got := handleTrigger(ctx, syncerMock, health, logger, "test"); got != syncShutdown {
+		t.Fatalf("handleTrigger = %v, want syncShutdown", got)
 	}
 	s := health.snapshot(time.Now())
 	if s.SyncFailure != 0 {
@@ -239,8 +245,8 @@ func TestHandleTriggerCancellationErrorWithoutShutdown(t *testing.T) {
 	health := newHealthState(time.Now())
 	syncerMock := &mockReportSyncer{err: context.Canceled}
 
-	if stop := handleTrigger(context.Background(), syncerMock, health, logger, "test"); stop {
-		t.Fatalf("handleTrigger returned stop=true without shutdown")
+	if got := handleTrigger(context.Background(), syncerMock, health, logger, "test"); got != syncFailed {
+		t.Fatalf("handleTrigger = %v without shutdown, want syncFailed", got)
 	}
 	if s := health.snapshot(time.Now()); s.SyncFailure != 1 {
 		t.Fatalf("SyncFailure = %d, want 1", s.SyncFailure)
