@@ -13,6 +13,7 @@ websyncd is a small Go daemon that keeps a local file in sync with a remote HTTP
 - **Graceful shutdown** — handles `SIGINT` / `SIGTERM` and stops all goroutines cleanly.
 - **Operational logging** — emits detailed sync diagnostics: trigger source, download decision, local replace/skip decision, protocol (`HTTP`/`HTTPS` + HTTP version), transfer rate, size delta, and freshness delta.
 - **Heartbeat endpoints** — optional probe endpoints for orchestration: `GET /healthz` (liveness from internal heartbeat, independent of poll interval or upstream availability) and `GET /readyz` (readiness after first successful upstream response).
+- **Secret-safe logging** — URLs are redacted in logs, probe responses and error messages: credentials (`user:password@`) are removed and query values are replaced by `REDACTED` (e.g. `https://example.com/feed?token=REDACTED`), so access tokens in `RESOURCE_URL` or `RESOURCE_EVENT_URL` do not end up in container logs.
 - **Container-friendly configuration** — all settings are read from environment variables; no config files required.
 
 ## Usage

@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/TomTonic/websyncd/internal/redact"
 	"github.com/TomTonic/websyncd/internal/version"
 	"github.com/quic-go/quic-go"
 	"github.com/quic-go/quic-go/http3"
@@ -58,7 +59,10 @@ type CloseFunc func() error
 // HTTP/3 for subsequent requests. A per-origin cooldown prevents repeated
 // QUIC attempts when UDP is blocked.
 //
-// Returns a Doer (always an *http.Client) for making requests and a
+// Errors returned by the Doer have credentials and query values of the
+// request URL redacted (see redact.Error), so they can be logged safely.
+//
+// Returns a Doer for making requests and a
 // CloseFunc that must be called on shutdown to release transport resources.
 // The CloseFunc is safe to call multiple times.
 //
@@ -67,7 +71,20 @@ type CloseFunc func() error
 //	client, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
 //	defer closeClient()
 func New(timeout time.Duration, enableHTTP3 bool) (Doer, CloseFunc) {
-	return newClient(timeout, enableHTTP3, nil)
+	c, closeFn := newClient(timeout, enableHTTP3, nil)
+	return &redactingClient{c}, closeFn
+}
+
+// redactingClient redacts URLs in the errors of the wrapped client, because
+// net/http embeds the full request URL, including query tokens, in them.
+type redactingClient struct {
+	*http.Client
+}
+
+// Do sends req like http.Client.Do and redacts the URL in a returned error.
+func (c *redactingClient) Do(req *http.Request) (*http.Response, error) {
+	resp, err := c.Client.Do(req)
+	return resp, redact.Error(err)
 }
 
 // newClient builds the client for New; tlsConfig (nil for system roots)

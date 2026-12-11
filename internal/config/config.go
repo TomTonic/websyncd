@@ -3,6 +3,7 @@
 package config
 
 import (
+	"errors"
 	"fmt"
 	"net"
 	urlpkg "net/url"
@@ -10,6 +11,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/TomTonic/websyncd/internal/redact"
 )
 
 // Config holds the runtime configuration for websyncd, populated from environment
@@ -191,13 +194,19 @@ func validateURL(s, name string) error {
 	}
 	u, err := urlpkg.ParseRequestURI(s)
 	if err != nil {
-		return fmt.Errorf("%s: invalid URL %q: %w", name, s, err)
+		// The url.Error of the parser repeats the raw URL; report only its
+		// cause next to the redacted URL.
+		var ue *urlpkg.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
+		return fmt.Errorf("%s: invalid URL %q: %w", name, redact.URL(s), err)
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
 		return fmt.Errorf("%s: unsupported URL scheme %q", name, u.Scheme)
 	}
 	if u.Host == "" {
-		return fmt.Errorf("%s: missing host in URL %q", name, s)
+		return fmt.Errorf("%s: missing host in URL %q", name, redact.URL(s))
 	}
 	return nil
 }

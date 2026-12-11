@@ -15,6 +15,7 @@ import (
 	"github.com/TomTonic/websyncd/internal/config"
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/lock"
+	"github.com/TomTonic/websyncd/internal/redact"
 	"github.com/TomTonic/websyncd/internal/syncer"
 	"github.com/TomTonic/websyncd/internal/version"
 )
@@ -59,7 +60,7 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	logger.Printf("%s", version.Get())
 	logger.Printf(
 		"starting websyncd: resource=%s output=%s poll_interval=%s webhook_addr=%q resource_event_url=%q heartbeat_addr=%q http3=%t",
-		cfg.ResourceURL, cfg.OutputPath, cfg.PollInterval, cfg.WebhookAddr, cfg.ResourceEventURL, cfg.HeartbeatAddr, cfg.EnableHTTP3,
+		redact.URL(cfg.ResourceURL), cfg.OutputPath, cfg.PollInterval, cfg.WebhookAddr, redactOptionalURL(cfg.ResourceEventURL), cfg.HeartbeatAddr, cfg.EnableHTTP3,
 	)
 
 	doer, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
@@ -113,6 +114,14 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 
 	runSyncLoop(signalCtx, triggers, s, health, logger)
 	return nil
+}
+
+// redactOptionalURL redacts a URL but keeps an unset (empty) value empty.
+func redactOptionalURL(raw string) string {
+	if raw == "" {
+		return ""
+	}
+	return redact.URL(raw)
 }
 
 // makeTriggerSender builds a coalescing trigger sender for sync events.

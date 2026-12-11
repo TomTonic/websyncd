@@ -12,6 +12,7 @@ import (
 
 	"github.com/TomTonic/websyncd/internal/format"
 	"github.com/TomTonic/websyncd/internal/httpclient"
+	"github.com/TomTonic/websyncd/internal/redact"
 	"github.com/TomTonic/websyncd/internal/syncer"
 )
 
@@ -53,7 +54,7 @@ func startSSE(ctx context.Context, doer httpclient.Doer, url string, trigger fun
 		if ctx.Err() != nil {
 			return
 		}
-		logger.Printf("sse connecting to %s", url)
+		logger.Printf("sse connecting to %s", redact.URL(url))
 		req, err := http.NewRequestWithContext(httpclient.WithStreaming(ctx), http.MethodGet, url, nil)
 		if err != nil {
 			logger.Printf("sse request build failed: %v", err)
