@@ -11,23 +11,45 @@ on:
 permissions:
   contents: read
 
+env:
+  # Minimum statement coverage per package (AGENTS.md).
+  MIN_COVERAGE: "80"
+  # renovate: datasource=github-releases depName=golangci/golangci-lint
+  GOLANGCI_LINT_VERSION: v2.16.0
+
 jobs:
-  build-test-lint:
+  test:
     runs-on: ubuntu-latest
     steps:
       - name: Checkout
-        uses: actions/checkout@v7
-        with:
-          fetch-depth: 0 # tags are needed for git describe
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Setup Go
-        uses: actions/setup-go@v7
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache: true
 
-      - name: Test
-        run: go test ./...
+      - name: Check go.mod and go.sum are tidy
+        run: go mod tidy -diff
+
+      - name: Test with race detector and coverage gate
+        run: |
+          set -euo pipefail
+          go test ./... -race -covermode=atomic -coverprofile=coverage.out | tee test.log
+          awk -v min="$MIN_COVERAGE" '
+            /\[no test files\]/ { for (i = 1; i <= NF; i++) if ($i ~ /\//) { print "::error::" $i " has no tests"; bad = 1 } }
+            /coverage:/ {
+              pkg = ""; pct = ""
+              for (i = 1; i <= NF; i++) {
+                if (pkg == "" && $i ~ /\//) pkg = $i
+                if ($i == "coverage:") { pct = $(i + 1); sub("%", "", pct) }
+              }
+              if (pct + 0 < min) { print "::error::" pkg " coverage " pct "% is below " min "%"; bad = 1 }
+              else printf "%-55s %6s%%\n", pkg, pct
+            }
+            END { exit bad }
+          ' test.log
 
       - name: Fuzz (short budget)
         run: |
@@ -39,10 +61,38 @@ jobs:
           fuzz internal/app FuzzReadSSE
           fuzz internal/redact FuzzURL
 
-      - name: Lint
-        uses: golangci/golangci-lint-action@v9
+  lint:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
-          version: latest
+          go-version-file: go.mod
+          cache: true
+
+      # golangci-lint also runs govet, gofmt and goimports (see .golangci.yml).
+      - name: Lint
+        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        with:
+          version: ${{ env.GOLANGCI_LINT_VERSION }}
+
+  build:
+    needs: [test, lint]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # tags are needed for git describe
+
+      - name: Setup Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache: true
 
       - name: Build
         run: |
@@ -68,9 +118,10 @@ jobs:
           file dist/websyncd-linux-arm64 | grep -qi "aarch64\|arm64"
           file dist/websyncd-linux-armv7 | grep -qi "arm"
           file dist/websyncd-linux-armv6 | grep -qi "arm"
+          ./dist/websyncd-linux-amd64 --version
 
       - name: Upload binary artifact
-        uses: actions/upload-artifact@v7
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: websyncd-linux-binaries
           path: dist/websyncd-linux-*
