@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"os"
 	"os/signal"
@@ -12,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/config"
+	"github.com/TomTonic/websyncd/internal/format"
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/lock"
 	"github.com/TomTonic/websyncd/internal/redact"
@@ -58,17 +60,17 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 	if logger == nil {
 		logger = log.Default()
 	}
-	logger.Printf("%s", version.Get())
-	logger.Printf(
-		"starting websyncd: resource=%s output=%s poll_interval=%s webhook_addr=%q resource_event_url=%q heartbeat_addr=%q http3=%t",
-		redact.URL(cfg.ResourceURL), cfg.OutputPath, cfg.PollInterval, cfg.WebhookAddr, redactOptionalURL(cfg.ResourceEventURL), cfg.HeartbeatAddr, cfg.EnableHTTP3,
-	)
+	debug := log.New(io.Discard, "", 0)
+	if cfg.LogLevel == config.LogLevelDebug {
+		debug = logger
+	}
+	logStartup(logger, cfg)
 
 	doer, closeClient := httpclient.New(cfg.HTTPTimeout, cfg.EnableHTTP3)
 	defer func() { _ = closeClient() }()
 
 	for _, w := range cfg.Warnings {
-		logger.Printf("configuration warning: %s", w)
+		logger.Printf("Configuration warning: %s.", w)
 	}
 
 	l, err := lock.Acquire(cfg.ResourceURL, cfg.OutputPath)
@@ -79,37 +81,27 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 		return err
 	}
 	defer func() { _ = l.Release() }()
-	logger.Printf("lock acquired")
+	debug.Printf("lock acquired")
 
+	polls := &pollSchedule{}
+	out := newSyncLog(logger, cfg.ResourceURL, cfg.OutputPath, polls)
 	health := newHealthState(time.Now(), cfg.HTTPTimeout)
-	s := &syncer.Syncer{
-		Client:                  doer,
-		Resource:                cfg.ResourceURL,
-		OutputPath:              cfg.OutputPath,
-		Logf:                    logger.Printf,
-		ProgressLogInterval:     cfg.DownloadProgressInterval,
-		MaxDownloadBytes:        cfg.MaxDownloadBytes,
-		OutputFileAttributesSet: cfg.OutputFileAttributesSet,
-		OutputFileMode:          cfg.OutputFileMode,
-		OutputFileUID:           cfg.OutputFileUID,
-		OutputFileGID:           cfg.OutputFileGID,
-		Progress:                func() { health.recordProgress(time.Now()) },
-		InContainer:             cfg.InContainer,
-	}
-	// Refuse to start when synced content could not be stored; the check
-	// logs a diagnostic with the running user and the fixes.
+	s := newSyncer(cfg, doer, health, debug)
+	// Refuse to start when synced content could not be stored, with a
+	// diagnostic naming the running user and the fixes.
 	if checkErr := s.CheckOutput(); checkErr != nil {
+		out.fatal(checkErr)
 		return checkErr
 	}
 	signalCtx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	triggers := make(chan string, 1)
-	trigger := makeTriggerSender(triggers, logger)
+	trigger := makeTriggerSender(triggers, debug)
 
 	// Bind the optional HTTP endpoints before anything else runs, so a busy
 	// port is a startup error instead of a silently missing endpoint.
-	endpoints, err := bindEndpoints(cfg, trigger, health, logger)
+	endpoints, err := bindEndpoints(cfg, trigger, health, debug)
 	if err != nil {
 		return err
 	}
@@ -120,16 +112,61 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 
 	heartbeatTicker := time.NewTicker(daemonHeartbeatInterval)
 	defer heartbeatTicker.Stop()
-	go startHeartbeatAndPollTrigger(signalCtx, heartbeatTicker.C, health, cfg.PollInterval, trigger, logger)
+	polls.set(time.Now().Add(effectivePollInterval(cfg.PollInterval)))
+	go startHeartbeatAndPollTrigger(signalCtx, heartbeatTicker.C, health, cfg.PollInterval, trigger, polls)
 
 	if cfg.ResourceEventURL != "" {
 		go startSSE(signalCtx, doer, cfg.ResourceEventURL, trigger, logger)
 	}
 
-	retry := newRetryScheduler(cfg.PollInterval, trigger, logger)
+	retry := newRetryScheduler(cfg.PollInterval, trigger)
 	defer retry.cancel()
-	runSyncLoop(signalCtx, triggers, s, health, retry, logger)
+	runSyncLoop(signalCtx, triggers, s, health, retry, out, debug)
 	return nil
+}
+
+// newSyncer builds the Syncer for cfg; its step-by-step log goes to debug.
+func newSyncer(cfg *config.Config, doer syncer.HTTPDoer, health *healthState, debug *log.Logger) *syncer.Syncer {
+	return &syncer.Syncer{
+		Client:                  doer,
+		Resource:                cfg.ResourceURL,
+		OutputPath:              cfg.OutputPath,
+		Logf:                    debug.Printf,
+		ProgressLogInterval:     cfg.DownloadProgressInterval,
+		MaxDownloadBytes:        cfg.MaxDownloadBytes,
+		OutputFileAttributesSet: cfg.OutputFileAttributesSet,
+		OutputFileMode:          cfg.OutputFileMode,
+		OutputFileUID:           cfg.OutputFileUID,
+		OutputFileGID:           cfg.OutputFileGID,
+		Progress:                func() { health.recordProgress(time.Now()) },
+		InContainer:             cfg.InContainer,
+	}
+}
+
+// logStartup logs the version and, in words, what the daemon will do.
+func logStartup(logger *log.Logger, cfg *config.Config) {
+	logger.Printf("%s", version.Get())
+	logger.Printf("Syncing %s to %s, with a scheduled check every %s.",
+		redact.URL(cfg.ResourceURL), cfg.OutputPath, format.Duration(effectivePollInterval(cfg.PollInterval)))
+	onOff := func(v string) string {
+		if v == "" {
+			return "off"
+		}
+		return "on " + v
+	}
+	http3 := "allowed"
+	if !cfg.EnableHTTP3 {
+		http3 = "off"
+	}
+	logger.Printf("Options: webhook %s, event stream %s, health probes %s, HTTP/3 %s, log level %s.",
+		onOff(cfg.WebhookAddr), onOff(redactOptionalURL(cfg.ResourceEventURL)), onOff(cfg.HeartbeatAddr), http3, logLevel(cfg))
+}
+
+func logLevel(cfg *config.Config) string {
+	if cfg.LogLevel == "" {
+		return config.LogLevelInfo
+	}
+	return cfg.LogLevel
 }
 
 // redactOptionalURL redacts a URL but keeps an unset (empty) value empty.
@@ -152,19 +189,24 @@ func makeTriggerSender(triggers chan<- string, logger *log.Logger) func(string) 
 	}
 }
 
+// effectivePollInterval rounds pollInterval up to whole heartbeat ticks,
+// which is how often polls really happen.
+func effectivePollInterval(pollInterval time.Duration) time.Duration {
+	ticks := pollInterval / daemonHeartbeatInterval
+	if pollInterval%daemonHeartbeatInterval != 0 {
+		ticks++
+	}
+	return max(ticks, 1) * daemonHeartbeatInterval
+}
+
 // startHeartbeatAndPollTrigger emits a fast heartbeat every daemonHeartbeatInterval
 // and subsamples it to trigger poll at the configured poll interval. This decouples
 // liveness monitoring (fast heartbeat) from polling frequency (possibly long interval).
-func startHeartbeatAndPollTrigger(ctx context.Context, ticks <-chan time.Time, health *healthState, pollInterval time.Duration, trigger func(string), _ *log.Logger) {
+// After each poll it records the time of the next one in polls.
+func startHeartbeatAndPollTrigger(ctx context.Context, ticks <-chan time.Time, health *healthState, pollInterval time.Duration, trigger func(string), polls *pollSchedule) {
+	interval := effectivePollInterval(pollInterval)
+	pollEveryTicks := int64(interval / daemonHeartbeatInterval)
 	ticksSincePoll := int64(0)
-	pollEveryTicks := pollInterval / daemonHeartbeatInterval
-	if pollInterval%daemonHeartbeatInterval != 0 {
-		pollEveryTicks++
-	}
-	if pollEveryTicks < 1 {
-		pollEveryTicks = 1
-	}
-
 	for {
 		select {
 		case <-ctx.Done():
@@ -172,8 +214,9 @@ func startHeartbeatAndPollTrigger(ctx context.Context, ticks <-chan time.Time, h
 		case now := <-ticks:
 			health.recordLoopBeat(now)
 			ticksSincePoll++
-			if ticksSincePoll >= int64(pollEveryTicks) {
+			if ticksSincePoll >= pollEveryTicks {
 				ticksSincePoll = 0
+				polls.set(now.Add(interval))
 				trigger("poll")
 			}
 		}

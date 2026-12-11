@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/backoff"
+	"github.com/TomTonic/websyncd/internal/syncer"
 )
 
 // retryMinBackoff is the delay before the first retry of a failed sync; a
@@ -25,51 +26,67 @@ const (
 	syncShutdown
 )
 
-// runSyncLoop processes incoming triggers one at a time until shutdown and
-// schedules retries after failed syncs.
-func runSyncLoop(ctx context.Context, triggers <-chan string, s reportSyncer, health *healthState, retry *retryScheduler, logger *log.Logger) {
+// runSyncLoop processes incoming triggers one at a time until shutdown,
+// schedules retries after failed syncs and logs one line per sync to out.
+func runSyncLoop(ctx context.Context, triggers <-chan string, s reportSyncer, health *healthState, retry *retryScheduler, out *syncLog, debug *log.Logger) {
 	for {
 		select {
 		case <-ctx.Done():
-			logger.Printf("shutdown signal received")
+			out.info.Print("Stopping: received a shutdown signal.")
 			return
 		case source := <-triggers:
-			switch handleTrigger(ctx, s, health, logger, source) {
+			label := checkLabel(source, retry.backoff.Attempts())
+			res := handleTrigger(ctx, s, health, debug, source)
+			switch res.outcome {
 			case syncShutdown:
 				return
 			case syncFailed:
-				retry.onFailure()
+				out.failed(label, res.err, retry.onFailure())
 			case syncSucceeded:
 				retry.onSuccess()
+				out.succeeded(label, res.elapsed, &res.report)
 			}
 		}
 	}
 }
 
+// syncResult is what handleTrigger reports back to the sync loop.
+type syncResult struct {
+	outcome syncOutcome
+	report  syncer.SyncReport
+	err     error
+	elapsed time.Duration
+}
+
 // handleTrigger runs one sync to completion for the trigger source (for
-// example "startup", "poll", "webhook", "sse", "retry"), records the result
-// in health and logs it.
+// example "startup", "poll", "webhook", "sse", "retry") and records the
+// result in health. The step-by-step details go to debug; the sync loop
+// logs the one-line summary.
 //
-// ctx is passed to SyncWithReport. Returns syncShutdown if ctx was cancelled
-// (the daemon is stopping; the result is not recorded), syncFailed if the
-// sync returned an error, and syncSucceeded otherwise.
-func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, logger *log.Logger, source string) syncOutcome {
-	logger.Printf("sync starting: trigger_source=%s", source)
+// ctx is passed to SyncWithReport. The outcome is syncShutdown if ctx was
+// cancelled (the daemon is stopping; the result is not recorded),
+// syncFailed if the sync returned an error, and syncSucceeded otherwise.
+func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, debug *log.Logger, source string) syncResult {
+	debug.Printf("sync starting: trigger_source=%s", source)
 	started := time.Now()
 	health.recordSyncStart(started)
 	report, err := s.SyncWithReport(ctx)
+	res := syncResult{report: report, err: err, elapsed: time.Since(started)}
 	if err != nil {
 		if ctx.Err() != nil {
 			health.recordSyncAborted()
-			return syncShutdown
+			res.outcome = syncShutdown
+			return res
 		}
-		logger.Printf("sync failed after %s: %v", time.Since(started), err)
+		debug.Printf("sync failed after %s: %v", res.elapsed, err)
 		health.recordSyncFailure(time.Now(), err)
-		return syncFailed
+		res.outcome = syncFailed
+		return res
 	}
 	health.recordSyncSuccess(time.Now())
-	logSyncReport(logger, source, time.Since(started), &report)
-	return syncSucceeded
+	logSyncReport(debug, source, res.elapsed, &report)
+	res.outcome = syncSucceeded
+	return res
 }
 
 // retryScheduler re-triggers a failed sync after a growing delay instead of
@@ -79,31 +96,29 @@ func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, log
 type retryScheduler struct {
 	backoff backoff.Backoff
 	trigger func(string)
-	logger  *log.Logger
 	// after starts a timer that calls f after d and returns its stop
 	// function; injectable so tests need no real waiting.
 	after   func(d time.Duration, f func()) (stop func() bool)
 	pending func() bool
 }
 
-func newRetryScheduler(pollInterval time.Duration, trigger func(string), logger *log.Logger) *retryScheduler {
+func newRetryScheduler(pollInterval time.Duration, trigger func(string)) *retryScheduler {
 	return &retryScheduler{
 		backoff: backoff.Backoff{Min: retryMinBackoff, Max: min(pollInterval, retryMaxBackoff)},
 		trigger: trigger,
-		logger:  logger,
 		after: func(d time.Duration, f func()) func() bool {
 			return time.AfterFunc(d, f).Stop
 		},
 	}
 }
 
-// onFailure replaces any pending retry with one after the next backoff delay.
-func (r *retryScheduler) onFailure() {
+// onFailure replaces any pending retry with one after the next backoff
+// delay and returns that delay.
+func (r *retryScheduler) onFailure() time.Duration {
 	r.cancel()
 	d := r.backoff.Next()
-	r.logger.Printf("sync retry scheduled: attempt=%d delay=%s next_at=%s",
-		r.backoff.Attempts(), d.Truncate(time.Millisecond), time.Now().Add(d).Format(time.RFC3339))
 	r.pending = r.after(d, func() { r.trigger("retry") })
+	return d
 }
 
 // onSuccess cancels a pending retry and restarts the backoff sequence.

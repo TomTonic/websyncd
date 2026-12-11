@@ -62,7 +62,7 @@ func TestRunRefusesUnwritableOutput(t *testing.T) {
 	}
 	logs := buf.String()
 	for _, want := range []string{
-		"output check failed: cannot create files in " + dir + ": permission denied",
+		"Cannot start: cannot create files in " + dir + ": permission denied.",
 		"running as: uid=",
 		"on the Docker host: chown",
 		`user: "0:0"`,

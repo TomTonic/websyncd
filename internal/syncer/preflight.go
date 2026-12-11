@@ -53,9 +53,10 @@ type OutputAccessError struct {
 	Details []string
 }
 
-// Error returns the one-line summary "output check failed: <problem>: <cause>".
+// Error returns the one-line summary "<problem>: <cause>", for example
+// "cannot create files in /data: permission denied".
 func (e *OutputAccessError) Error() string {
-	return fmt.Sprintf("output check failed: %s: %v", e.Problem, rootCause(e.Err))
+	return fmt.Sprintf("%s: %v", e.Problem, rootCause(e.Err))
 }
 
 // Unwrap returns the underlying error so callers can use errors.Is, for
@@ -85,33 +86,14 @@ func (e *OutputAccessError) Report() []string {
 // mounts and similar restrictions that mode bits do not show.
 //
 // Returns nil if a sync could write the file. Otherwise returns an
-// *OutputAccessError whose Report explains the problem and how to fix it;
-// the report is logged via Logf, but only when it differs from the previous
-// failed check, so a retry loop does not repeat the same diagnostic.
+// *OutputAccessError whose Report explains the problem and how to fix it.
+// CheckOutput does not log; the caller decides how often to show the
+// report (app logs it once per distinct problem).
 //
 // SyncWithReport calls CheckOutput before its first request, so a sync
 // whose result could not be stored makes no HTTP request at all. app.Run
 // calls it once at startup to refuse starting with an unusable OUTPUT_PATH.
 func (s *Syncer) CheckOutput() error {
-	err := s.checkOutput()
-	if err == nil {
-		s.lastCheckErr = ""
-		return nil
-	}
-	if msg := err.Error(); msg != s.lastCheckErr {
-		s.lastCheckErr = msg
-		var accessErr *OutputAccessError
-		if errors.As(err, &accessErr) {
-			for _, line := range accessErr.Report() {
-				s.logf("%s", line)
-			}
-		}
-	}
-	return err
-}
-
-// checkOutput runs the probe steps in the order a sync performs them.
-func (s *Syncer) checkOutput() error {
 	dir := filepath.Dir(s.OutputPath)
 	if err := s.ensureOutputDir(dir); err != nil {
 		p := problemDirCreate

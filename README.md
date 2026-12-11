@@ -113,7 +113,7 @@ In a directory with the sticky bit (such as `/tmp`), only root, the file's owner
 websyncd checks all of this at startup, before it makes any request, by trying the file operations of a sync on a probe file. If a sync could not store its result, websyncd logs a diagnostic and exits with status `1`. The check runs again before every sync: a permission problem that appears while websyncd runs fails that sync without contacting the server, counts toward `/readyz`, and is retried with backoff. The diagnostic names the user websyncd runs as, the owner and mode of the output directory and file, and the fixes:
 
 ```text
-output check failed: cannot keep the owner of existing file /etc/coredns/denylist.d/hosts.txt: operation not permitted
+Cannot start: cannot keep the owner of existing file /etc/coredns/denylist.d/hosts.txt: operation not permitted.
   running as: uid=65532 gid=65532 groups=65532
   /etc/coredns/denylist.d: owner=65532:65532 mode=drwxr-xr-x
   /etc/coredns/denylist.d/hosts.txt: owner=0(root):0(root) mode=-rw-r--r--
@@ -184,6 +184,7 @@ gh attestation verify websyncd-linux-amd64 --repo TomTonic/websyncd
 | `ENABLE_HTTP3`       | no       | `true`   | Set to `false` to disable HTTP/3 Auto-Upgrade entirely (useful when QUIC is blocked or causes problems). When `true` (default), the first request to an origin uses TCP; if the server's `Alt-Svc` response header advertises `h3`, subsequent requests use HTTP/3 (QUIC) automatically. A per-origin cooldown of ~7 minutes prevents repeated QUIC retries after a failure. |
 | `DOWNLOAD_PROGRESS_INTERVAL` | no | `5s` | How often to emit progress log messages during long-running downloads (Go duration string, e.g. `5s`, `1m`, `500ms`). |
 | `WEBSYNCD_IN_CONTAINER` | no    | `false`  | Set to `true` (or `1`) by the container image. It only changes the wording of permission diagnostics: fixes then name host paths and the container user (see [File permissions](#file-permissions)). |
+| `LOG_LEVEL`          | no       | `info`   | `info` logs one line per sync plus startup, connection and error messages; `debug` additionally logs every step of each sync (see "Log output" below). |
 | `MAX_DOWNLOAD_BYTES` | no       | `0`      | Maximum allowed size for a downloaded response body. A non-negative integer with an optional unit: `B`, decimal `KB`/`MB`/`GB`/`TB` (powers of 1000) or binary `KiB`/`MiB`/`GiB`/`TiB` (powers of 1024), case-insensitive, e.g. `10MiB` or `500 MB`. Use a value >0 to protect against runaway responses; `0` means no limit. |
 
 Unset or empty optional variables use their defaults. A variable that is set to an invalid value (for example `POLL_INTERVAL=30` without unit, `HTTP_TIMEOUT=0s`, `ENABLE_HTTP3=flase` or `MAX_DOWNLOAD_BYTES=10XB`) is a startup error that names the variable; websyncd exits instead of silently using a default. Durations must be positive Go duration strings such as `30s`, `5m` or `1h`; booleans accept `true`/`false` (also `1`/`0`).
@@ -270,15 +271,28 @@ websyncd subscribes to `RESOURCE_EVENT_URL` with `Accept: text/event-stream`:
 - After a failed attempt or a closed stream, websyncd reconnects after 2s, 4s, 8s, … up to 5 minutes (randomized by up to −50 % to spread load). The delay starts again at 2s after a connection that lasted at least one minute. A `retry:` field or a `Retry-After` header can raise the delay (capped at 5 minutes).
 - Events that occur while disconnected are not replayed; the regular `POLL_INTERVAL` polling remains the safety net.
 
-### Log output details
-Each sync cycle produces structured log lines that explain:
+### Log output
+By default (`LOG_LEVEL=info`) websyncd logs one sentence per sync that says what started it, what the server reported, what happened to which file, and when the next scheduled check runs:
 
-- **Why sync started**: `trigger_source` (for example `startup`, `poll`, `webhook`, `sse`, `retry`) and whether extra triggers were coalesced.
-- **Why download ran or was skipped**: based on HEAD/GET outcomes (`304`, matching validators, fallback from HEAD to GET, etc.).
-- **Why local file replacement ran or was skipped**: replacement is skipped when downloaded bytes are identical to the existing output (useful after restarts).
-- **Which protocol was used**: `HTTP` vs `HTTPS`, plus HTTP version (`HTTP/1.1`, `HTTP/2`, `HTTP/3`).
-- **Transfer metrics**: bytes transferred, duration, and effective throughput.
-- **Version deltas**: previous size, new size, signed size delta, and freshness delta from `Last-Modified` when available.
+```text
+Startup check: downloaded 2.5 MiB from raw.githubusercontent.com in 179ms (HTTP/2) and created /data/hosts.txt. Next scheduled check in 3h (at 17:54:16).
+Scheduled check: the server reports no change since the last download (HTTP/2, 24ms); kept /data/hosts.txt. Next scheduled check in 3h (at 20:54:16).
+Check requested by webhook: downloaded 2.6 MiB from raw.githubusercontent.com in 95ms (HTTP/3) and replaced /data/hosts.txt (previous version: 2.5 MiB, change: +12.3 KiB). Next scheduled check in 1h12m (at 20:54:16).
+```
+
+A failed sync is logged with its error and when it is retried. The error and any advice appear in full the first time; while the same error repeats, each retry adds one short line, and the next success says how long the problem lasted:
+
+```text
+Startup check failed: cannot create files in /data: permission denied. Next attempt in 5s.
+  running as: uid=65532 gid=65532 groups=65532
+  ...
+Retry 1 failed again with the same error. Next attempt in 9.6s.
+Retry 2: downloaded 2.5 MiB from raw.githubusercontent.com in 92ms (HTTP/2) and created /data/hosts.txt. Recovered after 2 failed attempts over 16s. Next scheduled check in 3h (at 17:54:16).
+```
+
+Startup lines name the version, what is synced to where, and the enabled options; endpoints and the event stream log when they listen, connect, or lose their connection.
+
+With `LOG_LEVEL=debug`, websyncd additionally logs every step of each sync: queued and coalesced triggers, the HEAD and GET responses with protocol and TLS version and the decision taken, download progress, and a report with transfer metrics, size delta and the age difference from `Last-Modified`. Use it to investigate unexpected downloads or replacements.
 
 ### Instance locking
 The lock file path is derived from a SHA-256 digest of `RESOURCE_URL + "|" + OUTPUT_PATH`. This allows multiple websyncd instances to run concurrently for different resource/output combinations on the same host, while still preventing duplicate instances for the same pair.

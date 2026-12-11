@@ -56,7 +56,7 @@ func TestRetrySchedulerBacksOffAndResets(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			var triggered []string
-			r := newRetryScheduler(tc.pollInterval, func(s string) { triggered = append(triggered, s) }, log.New(io.Discard, "", 0))
+			r := newRetryScheduler(tc.pollInterval, func(s string) { triggered = append(triggered, s) })
 			var ft fakeTimers
 			ft.install(r)
 			for range tc.want {
@@ -93,7 +93,7 @@ func TestRunSyncLoopRetriesUntilSuccess(t *testing.T) {
 	triggers := make(chan string, 1)
 	logger := log.New(io.Discard, "", 0)
 	trigger := makeTriggerSender(triggers, logger)
-	r := newRetryScheduler(time.Hour, trigger, logger)
+	r := newRetryScheduler(time.Hour, trigger)
 	ft := fakeTimers{fire: true}
 	ft.install(r)
 	s := &mockReportSyncer{errs: []error{errors.New("dns not ready"), errors.New("upstream 503")}}
@@ -102,7 +102,10 @@ func TestRunSyncLoopRetriesUntilSuccess(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
 	trigger("startup")
-	go func() { runSyncLoop(ctx, triggers, s, health, r, logger); close(done) }()
+	go func() {
+		runSyncLoop(ctx, triggers, s, health, r, newSyncLog(logger, "https://example.invalid/x", "/data/x", nil), logger)
+		close(done)
+	}()
 
 	deadline := time.Now().Add(5 * time.Second)
 	for health.snapshot(time.Now()).SyncSuccess == 0 {

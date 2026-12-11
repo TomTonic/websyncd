@@ -97,6 +97,7 @@ func TestLoadFromEnvRejectsInvalidOptionalValues(t *testing.T) {
 		{"MAX_DOWNLOAD_BYTES", "10XB"},
 		{"OUTPUT_FILE_ATTRIBUTES", "1000:1000"},
 		{"WEBSYNCD_IN_CONTAINER", "yes please"},
+		{"LOG_LEVEL", "verbose"},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name+"="+tc.value, func(t *testing.T) {

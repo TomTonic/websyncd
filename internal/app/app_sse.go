@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/backoff"
+	"github.com/TomTonic/websyncd/internal/format"
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/redact"
 )
@@ -82,7 +83,7 @@ func (c *sseClient) run(ctx context.Context) {
 		if res.retryAfter > delay {
 			delay = min(res.retryAfter, sseMaxBackoff)
 		}
-		c.logger.Printf("sse reconnecting in %s", delay.Truncate(time.Millisecond))
+		c.logger.Printf("Event stream: reconnecting in %s.", format.Duration(delay))
 		if !c.sleep(ctx, delay) {
 			return
 		}
@@ -91,10 +92,9 @@ func (c *sseClient) run(ctx context.Context) {
 
 // connect performs one subscription and reads it until it ends.
 func (c *sseClient) connect(ctx context.Context) sseResult {
-	c.logger.Printf("sse connecting to %s", redact.URL(c.url))
 	req, err := http.NewRequestWithContext(httpclient.WithStreaming(ctx), http.MethodGet, c.url, nil)
 	if err != nil {
-		c.logger.Printf("sse request build failed: %v", err)
+		c.logger.Printf("Event stream: cannot build the request for %s: %v.", redact.URL(c.url), err)
 		return sseResult{}
 	}
 	req.Header.Set("Accept", "text/event-stream")
@@ -102,23 +102,23 @@ func (c *sseClient) connect(ctx context.Context) sseResult {
 	resp, err := c.doer.Do(req)
 	if err != nil {
 		if ctx.Err() == nil {
-			c.logger.Printf("sse connection failed: %v", err)
+			c.logger.Printf("Event stream: cannot connect to %s: %v.", redact.URL(c.url), err)
 		}
 		return sseResult{}
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if err = checkSSEResponse(resp); err != nil {
-		c.logger.Printf("sse connection rejected: %v", err)
+		c.logger.Printf("Event stream: %s refused the subscription: %v.", redact.URL(c.url), err)
 		return sseResult{retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), c.now())}
 	}
-	c.logger.Printf("sse connected")
+	c.logger.Printf("Event stream: connected to %s; every event requests a check.", redact.URL(c.url))
 	started := c.now()
 	retry, err := readSSE(resp.Body, func() { c.trigger("sse") })
 	if err != nil && ctx.Err() == nil {
-		c.logger.Printf("sse read error: %v", err)
+		c.logger.Printf("Event stream: connection lost: %v.", err)
 	} else if ctx.Err() == nil {
-		c.logger.Printf("sse stream ended by server")
+		c.logger.Printf("Event stream: the server closed the connection.")
 	}
 	return sseResult{stable: c.now().Sub(started) >= sseStableAfter, retryAfter: retry}
 }

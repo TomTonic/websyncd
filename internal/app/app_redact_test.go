@@ -54,7 +54,7 @@ func deadAddr(t *testing.T) string {
 // This test covers the end-to-end logging of the app package together with
 // the redaction done in httpclient, syncer and app.
 //
-// It runs the daemon against an upstream whose HEAD redirects to a dead
+// It runs the daemon with debug logging against an upstream whose HEAD redirects to a dead
 // address carrying a token and whose GET fails with 500, plus an event URL
 // that cannot be reached. It asserts that the startup line, HEAD, GET and
 // SSE failures are logged, and that no log line contains the secrets.
@@ -77,6 +77,8 @@ func TestRunRedactsURLSecretsInLogs(t *testing.T) {
 		PollInterval:             time.Hour,
 		HTTPTimeout:              2 * time.Second,
 		DownloadProgressInterval: time.Second,
+		// Debug logging covers the step-by-step lines as well.
+		LogLevel: config.LogLevelDebug,
 	}
 
 	var logs syncBuffer
@@ -85,7 +87,7 @@ func TestRunRedactsURLSecretsInLogs(t *testing.T) {
 	go func() { done <- Run(ctx, cfg, log.New(&logs, "", 0)) }()
 
 	deadline := time.Now().Add(5 * time.Second)
-	for !strings.Contains(logs.String(), "sync failed") || !strings.Contains(logs.String(), "sse connection failed") {
+	for !strings.Contains(logs.String(), "Startup check failed") || !strings.Contains(logs.String(), "Event stream: cannot connect") {
 		if time.Now().After(deadline) {
 			cancel()
 			t.Fatalf("expected failures were not logged in time:\n%s", logs.String())

@@ -41,10 +41,19 @@ type Config struct {
 	OutputFileUID            int           // uid from OUTPUT_FILE_ATTRIBUTES
 	OutputFileGID            int           // gid from OUTPUT_FILE_ATTRIBUTES
 	InContainer              bool          // WEBSYNCD_IN_CONTAINER; set by the container image
+	LogLevel                 string        // LOG_LEVEL: LogLevelInfo (default) or LogLevelDebug
 	// Warnings lists non-fatal configuration problems, such as deprecated
 	// variables, that the daemon should log at startup.
 	Warnings []string
 }
+
+// Log levels accepted in LOG_LEVEL.
+const (
+	// LogLevelInfo logs one line per sync and state changes (default).
+	LogLevelInfo = "info"
+	// LogLevelDebug additionally logs every step of each sync.
+	LogLevelDebug = "debug"
+)
 
 // LoadFromEnv constructs a Config by reading well-known environment variables.
 //
@@ -134,6 +143,8 @@ func loadOptional(cfg *Config) []error {
 	cfg.MaxDownloadBytes, err = envSize("MAX_DOWNLOAD_BYTES", 0)
 	add(err)
 	cfg.InContainer, err = envBool("WEBSYNCD_IN_CONTAINER", false)
+	add(err)
+	cfg.LogLevel, err = envChoice("LOG_LEVEL", LogLevelInfo, LogLevelInfo, LogLevelDebug)
 	add(err)
 
 	if attrsRaw := strings.TrimSpace(os.Getenv("OUTPUT_FILE_ATTRIBUTES")); attrsRaw != "" {
