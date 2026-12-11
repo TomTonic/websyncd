@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"errors"
 	"log"
 	"time"
 
@@ -41,13 +42,23 @@ func runSyncLoop(ctx context.Context, triggers <-chan string, s reportSyncer, he
 			case syncShutdown:
 				return
 			case syncFailed:
-				out.failed(label, res.err, retry.onFailure())
+				out.failed(label, res.err, retry.onFailure(retryAfter(res.err)))
 			case syncSucceeded:
 				retry.onSuccess()
 				out.succeeded(label, res.elapsed, &res.report)
 			}
 		}
 	}
+}
+
+// retryAfter returns the delay a server asked for with Retry-After in the
+// response that made the sync fail, or 0.
+func retryAfter(err error) time.Duration {
+	var se *syncer.StatusError
+	if errors.As(err, &se) {
+		return se.RetryAfter
+	}
+	return 0
 }
 
 // syncResult is what handleTrigger reports back to the sync loop.
@@ -96,6 +107,9 @@ func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, deb
 type retryScheduler struct {
 	backoff backoff.Backoff
 	trigger func(string)
+	// maxWait caps a server-requested delay (Retry-After); a scheduled
+	// poll would check again by then anyway.
+	maxWait time.Duration
 	// after starts a timer that calls f after d and returns its stop
 	// function; injectable so tests need no real waiting.
 	after   func(d time.Duration, f func()) (stop func() bool)
@@ -106,6 +120,7 @@ func newRetryScheduler(pollInterval time.Duration, trigger func(string)) *retryS
 	return &retryScheduler{
 		backoff: backoff.Backoff{Min: retryMinBackoff, Max: min(pollInterval, retryMaxBackoff)},
 		trigger: trigger,
+		maxWait: pollInterval,
 		after: func(d time.Duration, f func()) func() bool {
 			return time.AfterFunc(d, f).Stop
 		},
@@ -113,10 +128,11 @@ func newRetryScheduler(pollInterval time.Duration, trigger func(string)) *retryS
 }
 
 // onFailure replaces any pending retry with one after the next backoff
-// delay and returns that delay.
-func (r *retryScheduler) onFailure() time.Duration {
+// delay, but not before atLeast (a delay the server asked for, capped at
+// the poll interval), and returns that delay.
+func (r *retryScheduler) onFailure(atLeast time.Duration) time.Duration {
 	r.cancel()
-	d := r.backoff.Next()
+	d := max(r.backoff.Next(), min(atLeast, r.maxWait))
 	r.pending = r.after(d, func() { r.trigger("retry") })
 	return d
 }

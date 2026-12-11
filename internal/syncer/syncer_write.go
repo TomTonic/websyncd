@@ -119,7 +119,7 @@ func (s *Syncer) writeAtomically(body io.Reader) (writeResult, error) {
 
 	// Detect if the server sent more data than permitted.
 	if s.MaxDownloadBytes > 0 && result.TransferredBytes > s.MaxDownloadBytes {
-		return result, fmt.Errorf("response body exceeds maximum download size %s", format.Bytes(s.MaxDownloadBytes))
+		return result, &TooLargeError{Limit: s.MaxDownloadBytes}
 	}
 
 	if syncErr := tmp.Sync(); syncErr != nil {

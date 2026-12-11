@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/TomTonic/websyncd/internal/config"
+	"github.com/TomTonic/websyncd/internal/diagnose"
 	"github.com/TomTonic/websyncd/internal/format"
 	"github.com/TomTonic/websyncd/internal/httpclient"
 	"github.com/TomTonic/websyncd/internal/lock"
@@ -121,8 +122,22 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 
 	retry := newRetryScheduler(cfg.PollInterval, trigger)
 	defer retry.cancel()
-	runSyncLoop(signalCtx, triggers, s, health, retry, out, debug)
+	explained := explainingSyncer{s: s, c: diagnose.Context{ResourceURL: cfg.ResourceURL, InContainer: cfg.InContainer, HTTPTimeout: cfg.HTTPTimeout}}
+	runSyncLoop(signalCtx, triggers, explained, health, retry, out, debug)
 	return nil
+}
+
+// explainingSyncer replaces the errors of a sync with explained ones
+// (diagnose.Explain), so the log and the probes' last_error say in plain
+// words what went wrong.
+type explainingSyncer struct {
+	s reportSyncer
+	c diagnose.Context
+}
+
+func (e explainingSyncer) SyncWithReport(ctx context.Context) (syncer.SyncReport, error) {
+	report, err := e.s.SyncWithReport(ctx)
+	return report, diagnose.Explain(err, e.c)
 }
 
 // newSyncer builds the Syncer for cfg; its step-by-step log goes to debug.
