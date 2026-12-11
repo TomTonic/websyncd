@@ -406,7 +406,7 @@ func TestWriteAtomicallyCreatesReadableParentDirectories(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			root := t.TempDir()
-			if err := os.Chmod(root, 0o711); err != nil {
+			if err := os.Chmod(root, 0o711); err != nil { //nolint:gosec // G302: directory must stay traversable for the test
 				t.Fatalf("chmod root: %v", err)
 			}
 			out := filepath.Join(root, "a", "b", "c", "file.txt")
