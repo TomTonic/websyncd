@@ -7,6 +7,7 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"os"
 	"strings"
 	"time"
@@ -41,6 +42,12 @@ type Syncer struct {
 	OutputFileMode          os.FileMode
 	OutputFileUID           int
 	OutputFileGID           int
+	// Progress, if set, is called whenever a running sync makes progress:
+	// DNS, connection and TLS steps, a request written, response headers
+	// received, body data read, and the final file operations. It is called
+	// from the syncing goroutine and must be cheap. app uses it to detect
+	// hung syncs for the liveness probe.
+	Progress func()
 
 	etag         string
 	lastModified string
@@ -102,6 +109,7 @@ func (s *Syncer) SyncWithReport(ctx context.Context) (SyncReport, error) {
 	if s.Client == nil {
 		return report, fmt.Errorf("http client is required")
 	}
+	ctx = s.withProgressTrace(ctx)
 
 	headResp, needGET, decision, err := s.head(ctx)
 	if err == nil && headResp != nil {
@@ -239,6 +247,30 @@ func (s *Syncer) head(ctx context.Context) (resp *http.Response, needGet bool, r
 	}
 
 	return resp, true, "HEAD indicates possible resource change, downloading", nil
+}
+
+// progress reports progress to s.Progress, if set.
+func (s *Syncer) progress() {
+	if s.Progress != nil {
+		s.Progress()
+	}
+}
+
+// withProgressTrace attaches an httptrace hook that reports every protocol
+// step (for every redirect hop) as progress.
+func (s *Syncer) withProgressTrace(ctx context.Context) context.Context {
+	if s.Progress == nil {
+		return ctx
+	}
+	step := func() { s.progress() }
+	return httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{
+		DNSDone:              func(httptrace.DNSDoneInfo) { step() },
+		ConnectDone:          func(string, string, error) { step() },
+		TLSHandshakeDone:     func(tls.ConnectionState, error) { step() },
+		GotConn:              func(httptrace.GotConnInfo) { step() },
+		WroteRequest:         func(httptrace.WroteRequestInfo) { step() },
+		GotFirstResponseByte: step,
+	})
 }
 
 func (s *Syncer) logf(format string, args ...any) {

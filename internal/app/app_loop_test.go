@@ -97,7 +97,7 @@ func TestRunSyncLoopRetriesUntilSuccess(t *testing.T) {
 	ft := fakeTimers{fire: true}
 	ft.install(r)
 	s := &mockReportSyncer{errs: []error{errors.New("dns not ready"), errors.New("upstream 503")}}
-	health := newHealthState(time.Now())
+	health := newHealthState(time.Now(), 30*time.Second)
 
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})

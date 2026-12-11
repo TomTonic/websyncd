@@ -60,6 +60,7 @@ func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, log
 	report, err := s.SyncWithReport(ctx)
 	if err != nil {
 		if ctx.Err() != nil {
+			health.recordSyncAborted()
 			return syncShutdown
 		}
 		logger.Printf("sync failed after %s: %v", time.Since(started), err)
