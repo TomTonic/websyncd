@@ -8,6 +8,10 @@ import (
 	"testing"
 )
 
+// unknownID is a uid and gid that no user or group database defines, so
+// diagnostics render it as a bare number on every machine.
+const unknownID = 2147480001
+
 // TestDiagnoseExplainsProblemAndFixes verifies that the log tells the
 // operator who websyncd runs as, who owns the output directory and file,
 // why the access is needed, how to fix it in their setup, and where the
@@ -101,11 +105,11 @@ func TestDiagnoseDirectoryCreateNamesExistingParent(t *testing.T) {
 	base := t.TempDir()
 	missing := filepath.Join(base, "a", "b")
 	s := &Syncer{OutputPath: filepath.Join(missing, "out.txt")}
-	text := strings.Join(s.diagnose(problemDirCreate, missing, identity{uid: 1000, gid: 1000}), "\n")
-	if !strings.Contains(text, "make "+base+" writable for uid 1000: chown 1000:1000 "+base) {
+	text := strings.Join(s.diagnose(problemDirCreate, missing, identity{uid: unknownID, gid: unknownID}), "\n")
+	if !strings.Contains(text, "make "+base+" writable for uid 2147480001: chown 2147480001:2147480001 "+base) {
 		t.Fatalf("advice does not target the existing parent %s:\n%s", base, text)
 	}
-	if !strings.Contains(text, "running as: uid=1000 gid=1000 groups=1000") {
+	if !strings.Contains(text, "running as: uid=2147480001 gid=2147480001 groups=2147480001") {
 		t.Fatalf("identity without supplementary groups should list the primary group:\n%s", text)
 	}
 }
@@ -149,10 +153,10 @@ func TestDescribeOwnerAndNames(t *testing.T) {
 	if got := userName(0); !strings.HasPrefix(got, "0") {
 		t.Fatalf("userName(0) = %q", got)
 	}
-	if got := userName(2147480001); got != "2147480001" {
+	if got := userName(unknownID); got != "2147480001" {
 		t.Fatalf("userName(unknown) = %q, want bare number", got)
 	}
-	if got := groupName(2147480001); got != "2147480001" {
+	if got := groupName(unknownID); got != "2147480001" {
 		t.Fatalf("groupName(unknown) = %q, want bare number", got)
 	}
 	dir := t.TempDir()
