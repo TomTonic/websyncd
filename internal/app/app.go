@@ -120,7 +120,9 @@ func Run(ctx context.Context, cfg *config.Config, logger *log.Logger) error {
 		go startSSE(signalCtx, doer, cfg.ResourceEventURL, trigger, logger)
 	}
 
-	runSyncLoop(signalCtx, triggers, s, health, logger)
+	retry := newRetryScheduler(cfg.PollInterval, trigger, logger)
+	defer retry.cancel()
+	runSyncLoop(signalCtx, triggers, s, health, retry, logger)
 	return nil
 }
 
@@ -170,49 +172,6 @@ func startHeartbeatAndPollTrigger(ctx context.Context, ticks <-chan time.Time, h
 			}
 		}
 	}
-}
-
-// runSyncLoop processes incoming trigger events until shutdown.
-func runSyncLoop(ctx context.Context, triggers <-chan string, s reportSyncer, health *healthState, logger *log.Logger) {
-	for {
-		select {
-		case <-ctx.Done():
-			logger.Printf("shutdown signal received")
-			return
-		case source := <-triggers:
-			if handleTrigger(ctx, s, health, logger, source) {
-				return
-			}
-		}
-	}
-}
-
-// handleTrigger processes a sync trigger by executing a sync operation and
-// recording results in the health state. It runs synchronously to completion
-// and logs diagnostic information via the logger.
-//
-// ctx is the context that should be passed to SyncWithReport; if cancelled
-// during sync, this function returns early after reporting cancellation.
-//
-// source is the trigger source for logging (e.g., "webhook", "poll").
-// Returns true if the sync succeeded or was cancelled (caller should exit);
-// returns false if a recoverable error occurred and processing should continue.
-func handleTrigger(ctx context.Context, s reportSyncer, health *healthState, logger *log.Logger, source string) bool {
-	logger.Printf("sync starting: trigger_source=%s", source)
-	started := time.Now()
-	health.recordSyncStart(started)
-	report, err := s.SyncWithReport(ctx)
-	if err != nil {
-		if ctx.Err() != nil {
-			return true // shutdown in progress: caller should exit
-		}
-		logger.Printf("sync failed after %s: %v", time.Since(started), err)
-		health.recordSyncFailure(time.Now(), err)
-		return false // recoverable error
-	}
-	health.recordSyncSuccess(time.Now())
-	logSyncReport(logger, source, time.Since(started), &report)
-	return false // continue processing
 }
 
 // healthState tracks sync execution metrics for operational health checks.

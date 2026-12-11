@@ -168,6 +168,9 @@ When `OUTPUT_FILE_ATTRIBUTES` is not configured, replacement files inherit owner
 ### Trigger coalescing
 All sync sources (poll timer, webhook, SSE) feed into a single buffered channel of capacity 1. If multiple triggers arrive while a sync is already in progress, they collapse into a single pending re-check, preventing redundant back-to-back fetches.
 
+### Retries after failed syncs
+A failed sync (network or DNS not ready, upstream error, timeout) is retried automatically instead of waiting for the next `POLL_INTERVAL`: after about 5s, 10s, 20s, … (randomized by up to −50 %), capped at 5 minutes and at `POLL_INTERVAL`. Each scheduled retry is logged with its attempt number and time. A successful sync, whatever triggered it, cancels the pending retry and resets the sequence. Retries use the same coalescing trigger channel as polls, webhooks and events, so they never run in parallel with another sync.
+
 ### Event stream (SSE)
 websyncd subscribes to `RESOURCE_EVENT_URL` with `Accept: text/event-stream`:
 
@@ -180,7 +183,7 @@ websyncd subscribes to `RESOURCE_EVENT_URL` with `Accept: text/event-stream`:
 ### Log output details
 Each sync cycle produces structured log lines that explain:
 
-- **Why sync started**: `trigger_source` (for example `startup`, `poll`, `webhook`, `sse`) and whether extra triggers were coalesced.
+- **Why sync started**: `trigger_source` (for example `startup`, `poll`, `webhook`, `sse`, `retry`) and whether extra triggers were coalesced.
 - **Why download ran or was skipped**: based on HEAD/GET outcomes (`304`, matching validators, fallback from HEAD to GET, etc.).
 - **Why local file replacement ran or was skipped**: replacement is skipped when downloaded bytes are identical to the existing output (useful after restarts).
 - **Which protocol was used**: `HTTP` vs `HTTPS`, plus HTTP version (`HTTP/1.1`, `HTTP/2`, `HTTP/3`).
