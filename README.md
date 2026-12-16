@@ -2,6 +2,8 @@
 
 websyncd is a small Go daemon that keeps a local file in sync with a remote HTTP resource using HEAD/GET, optional webhooks/SSE, and robust polling fallback.
 
+See [What's new](NEWS.md) for the new and changed features of each release.
+
 ## Features
 
 - **Bandwidth-efficient polling** — issues a `HEAD` request first; only fetches the full body with `GET` when the resource has actually changed (using `ETag` / `Last-Modified` conditional headers).

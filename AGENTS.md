@@ -139,6 +139,28 @@ that reads as an assertion (e.g. `"returns error for empty input"`).
 - Test files live next to the code they test (`foo_test.go` next to `foo.go`).
 - Generated code goes in clearly marked directories excluded from linting.
 
+## Feature Overview (NEWS.md)
+
+`NEWS.md` lists the new and changed features of every feature release `vA.B`
+from v1.0 on, newest first. It is written for people who run websyncd, not for
+developers.
+
+- Update `NEWS.md` in the same change that adds, changes or removes something
+  users notice: features, settings, defaults, log output, probe endpoints, the
+  container image.
+- Add the entry to the topmost section. If that version is already released (a
+  stable tag `vA.B.0` exists), start a new `## vA.B` section above it.
+- Compare with the previous `vA.B` release. If something changes again before the
+  release, edit its entry instead of adding a second one.
+- Do not create sections for patch releases `vA.B.C`. Leave out refactorings,
+  tests, CI and dependency updates unless users notice their effect.
+- Describe what users can do now or what behaves differently for them, in plain
+  words. Name settings and commands, but no packages, functions or commits.
+- Use the subsections `Before you upgrade from vX.Y` (anything that requires
+  action), `New`, `Changed` and `Security`; omit empty ones.
+- Before tagging `vA.B.0`, check the section against `git log` since the previous
+  `vA.B` release. `NEWS.md` must be committed before the tag is pushed.
+
 ## Release Notes
 
 Handled by the `release-notes` agent (`~/.claude/agents/release-notes.md`).
